@@ -1,0 +1,51 @@
+const express = require('express');
+const authMiddleware = require('../../auth/auth');
+const {
+  getStudents,
+  getStudentById,
+  createStudent,
+  updateStudent,
+  updateStudentPhoto,
+  updateStudentField,
+  bulkUpdateStudentField,
+  deleteStudent,
+  getStudentStats,
+  getDropdownOptions,
+  getNextRollNumber,
+  changePassword,
+  generateLogin,
+  bulkDeleteStudents,
+  updateAdditionalClasses,
+  getOnlineAdmissions,
+  approveOnlineAdmission,
+  rejectOnlineAdmission,
+  getDisabledStudents,
+  disableStudent,
+  enableStudent,
+  readmitStudent,
+} = require('../../controller/studentInformation/studentAdmission.controller');
+
+const router = express.Router();
+
+router.get('/all', authMiddleware(['SCHOOL']), getStudents);
+router.get('/stats', authMiddleware(['SCHOOL']), getStudentStats);
+router.get('/dropdown-options', authMiddleware(['SCHOOL']), getDropdownOptions);
+router.get('/dropdown-options-public', getDropdownOptions); // Public route for online admission
+router.get('/next-roll', authMiddleware(['SCHOOL']), getNextRollNumber);
+router.get('/disabled', authMiddleware(['SCHOOL']), getDisabledStudents);
+router.get('/:id', authMiddleware(['SCHOOL']), getStudentById);
+router.post('/add', authMiddleware(['SCHOOL']), createStudent);
+router.post('/bulk-delete', authMiddleware(['SCHOOL']), bulkDeleteStudents);
+router.post('/:id/generate-login', authMiddleware(['SCHOOL']), generateLogin);
+router.put('/:id', authMiddleware(['SCHOOL']), updateStudent);
+router.patch('/bulk-field', authMiddleware(['SCHOOL']), bulkUpdateStudentField);
+router.patch('/:id/field', authMiddleware(['SCHOOL']), updateStudentField);
+router.patch('/:id/photo', authMiddleware(['SCHOOL']), updateStudentPhoto);
+router.put('/:id/additional-classes', authMiddleware(['SCHOOL']), updateAdditionalClasses);
+router.put('/:id/change-password', authMiddleware(['SCHOOL']), changePassword);
+router.put('/:id/disable', authMiddleware(['SCHOOL']), disableStudent);
+router.put('/:id/enable', authMiddleware(['SCHOOL']), enableStudent);
+router.post('/:id/readmit', authMiddleware(['SCHOOL']), readmitStudent);
+router.delete('/:id', authMiddleware(['SCHOOL']), deleteStudent);
+
+module.exports = router;

@@ -1,0 +1,84 @@
+const express = require("express");
+const authMiddleware = require("../auth/auth");
+const controller = require("../controller/communication.controller");
+const { requirePermission } = require("../middleware/rbac.middleware");
+
+const router = express.Router();
+const roles = ["SCHOOL", "VICE_ADMIN", "TEACHER", "RECEPTIONIST", "ACCOUNTANT", "LIBRARIAN"];
+
+router.get("/academic-calendar", authMiddleware(roles), controller.listAcademicCalendar);
+router.get("/circular/options", authMiddleware(roles), controller.circularOptions);
+router.get("/circular", authMiddleware(roles), controller.listCirculars);
+router.post("/circular", authMiddleware(roles), controller.createCircular);
+router.patch("/circular/:id/status", authMiddleware(roles), controller.updateCircularStatus);
+router.delete("/circular/:id", authMiddleware(roles), controller.deleteCircular);
+router.get("/popups", authMiddleware(roles), controller.listPopups);
+router.post("/popups", authMiddleware(roles), controller.createPopup);
+router.put("/popups/:id", authMiddleware(roles), controller.updatePopup);
+router.delete("/popups/:id", authMiddleware(roles), controller.deletePopup);
+router.get("/home-content/options", authMiddleware(roles), controller.homeContentOptions);
+router.get("/home-content", authMiddleware(roles), controller.listHomeContent);
+router.post("/home-content", authMiddleware(roles), controller.createHomeContent);
+router.put("/home-content/:id", authMiddleware(roles), controller.updateHomeContent);
+router.patch("/home-content/:id/active", authMiddleware(roles), controller.updateHomeContentActive);
+router.delete("/home-content/:id", authMiddleware(roles), controller.deleteHomeContent);
+router.get("/sms-student-username/options", authMiddleware(roles), controller.smsStudentUsernameOptions);
+router.get("/sms-student-username/students", authMiddleware(roles), controller.searchSmsStudentUsernames);
+router.post("/sms-student-username/send", authMiddleware(roles), controller.sendSmsStudentUsernames);
+router.get("/sms-staff-username/options", authMiddleware(roles), controller.smsStaffUsernameOptions);
+router.get("/sms-staff-username/staff", authMiddleware(roles), controller.searchSmsStaffUsernames);
+router.post("/sms-staff-username/send", authMiddleware(roles), controller.sendSmsStaffUsernames);
+router.get("/birthdays", authMiddleware(roles), controller.listBirthdayStudents);
+router.post("/birthdays/send", authMiddleware(roles), controller.sendBirthdayMessage);
+router.get("/hobby-group-members/options", authMiddleware(roles), controller.hobbyGroupOptions);
+router.get("/hobby-group-members/students", authMiddleware(roles), controller.searchHobbyGroupStudents);
+router.get("/hobby-group-members", authMiddleware(roles), controller.listHobbyGroupMembers);
+router.post("/hobby-group-members", authMiddleware(roles), controller.createHobbyGroupMember);
+router.patch("/hobby-group-members/:id/status", authMiddleware(roles), controller.updateHobbyGroupMemberStatus);
+router.delete("/hobby-group-members/:id", authMiddleware(roles), controller.deleteHobbyGroupMember);
+router.get("/gallery", authMiddleware(roles), controller.listGalleryImages);
+router.post("/gallery", authMiddleware(roles), controller.uploadGalleryImage);
+router.delete("/gallery/:id", authMiddleware(roles), controller.deleteGalleryImage);
+router.get("/events", authMiddleware(roles), controller.listEvents);
+router.post("/events", authMiddleware(roles), controller.createEvent);
+router.get("/events/:id", authMiddleware(roles), controller.getEvent);
+router.put("/events/:id", authMiddleware(roles), controller.updateEvent);
+router.patch("/events/:id/status", authMiddleware(roles), controller.updateEventStatus);
+router.delete("/events/:id", authMiddleware(roles), controller.deleteEvent);
+router.get("/holidays", authMiddleware(roles), controller.listHolidays);
+router.post("/holidays", authMiddleware(roles), controller.createHoliday);
+router.put("/holidays/:id", authMiddleware(roles), controller.updateHoliday);
+router.patch("/holidays/:id/status", authMiddleware(roles), controller.updateHolidayStatus);
+router.delete("/holidays/:id", authMiddleware(roles), controller.deleteHoliday);
+router.use(
+  "/sms-templates",
+  authMiddleware(roles),
+  requirePermission("communicate.sms_templates")
+);
+router.get("/sms-templates", controller.getSmsTemplateWorkspace);
+router.put("/sms-templates/system/:key", controller.updateSystemSmsTemplate);
+router.post("/sms-templates", controller.createSmsTemplate);
+router.put("/sms-templates/:id", controller.updateSmsTemplate);
+router.delete("/sms-templates/:id", controller.deleteSmsTemplate);
+router.get("/group-message/options", authMiddleware(roles), controller.groupMessageOptions);
+router.post("/group-message/send", authMiddleware(roles), controller.sendGroupMessage);
+router.get("/particular-student/options", authMiddleware(roles), controller.particularStudentOptions);
+router.get("/particular-student/students", authMiddleware(roles), controller.searchParticularStudents);
+router.post("/particular-student/send", authMiddleware(roles), controller.sendParticularStudentMessage);
+router.get("/particular-staff/options", authMiddleware(roles), controller.particularStaffOptions);
+router.get("/particular-staff/staff", authMiddleware(roles), controller.searchParticularStaff);
+router.post("/particular-staff/send", authMiddleware(roles), controller.sendParticularStaffMessage);
+router.get("/particular-number-sms/options", authMiddleware(roles), controller.particularNumberSmsOptions);
+router.post("/particular-number-sms/send", authMiddleware(roles), controller.sendParticularNumberSms);
+router.get("/particular-email/logs", authMiddleware(roles), controller.particularEmailLogs);
+router.post("/particular-email/send", authMiddleware(roles), controller.sendParticularEmail);
+router.post("/messages", authMiddleware(roles), controller.sendMessage);
+router.get("/stats", authMiddleware(roles), controller.stats);
+router.post("/process-scheduled", authMiddleware(roles), controller.processScheduled);
+router.patch("/:resource/:id/status", authMiddleware(roles), controller.updateStatus);
+router.get("/:resource", authMiddleware(roles), controller.list);
+router.post("/:resource", authMiddleware(roles), controller.create);
+router.put("/:resource/:id", authMiddleware(roles), controller.update);
+router.delete("/:resource/:id", authMiddleware(roles), controller.remove);
+
+module.exports = router;
