@@ -375,6 +375,36 @@ const applySingleStudentFieldUpdate = async (schoolId, studentId, field, rawValu
   return { data: updated };
 };
 
+const extractNumericKey = (val) => {
+  const m = String(val ?? '').trim().match(/\d+/);
+  if (!m) return Number.POSITIVE_INFINITY;
+  const n = Number(m[0]);
+  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+};
+
+const compareNumericField = (a, b, primaryField, sortDir) => {
+  const ka = extractNumericKey(a[primaryField]);
+  const kb = extractNumericKey(b[primaryField]);
+  const aMissing = ka === Number.POSITIVE_INFINITY;
+  const bMissing = kb === Number.POSITIVE_INFINITY;
+  if (aMissing !== bMissing) return aMissing ? 1 : -1;
+  if (ka !== kb) return (ka - kb) * sortDir;
+
+  const sa = String(a[primaryField] ?? '').trim();
+  const sb = String(b[primaryField] ?? '').trim();
+  if (sa !== sb) return sa.localeCompare(sb, undefined, { numeric: true }) * sortDir;
+
+  const admA = extractNumericKey(a.admissionNo);
+  const admB = extractNumericKey(b.admissionNo);
+  if (admA !== admB) return admA - admB;
+
+  const nameA = String(a.firstName || '').trim().toLowerCase();
+  const nameB = String(b.firstName || '').trim().toLowerCase();
+  if (nameA !== nameB) return nameA.localeCompare(nameB);
+
+  return String(a._id).localeCompare(String(b._id));
+};
+
 module.exports = {
   async getStudents(req, res) {
     try {
@@ -410,16 +440,29 @@ module.exports = {
       const sortDir = req.query.sortOrder === 'asc' ? 1 : -1;
       const sortObj = { [sortField]: sortDir, _id: -1 };
 
-      const [data, total] = await Promise.all([
-        StudentAdmission.find(filter)
+      let data;
+      let total;
+
+      if (sortField === 'rollNumber' || sortField === 'admissionNo') {
+        const allDocs = await StudentAdmission.find(filter)
           .populate('class', 'class_text class_num')
           .populate('studentUser', 'email')
-          .sort(sortObj)
-          .skip(skip)
-          .limit(limit)
-          .lean(),
-        StudentAdmission.countDocuments(filter),
-      ]);
+          .lean();
+        allDocs.sort((a, b) => compareNumericField(a, b, sortField, sortDir));
+        total = allDocs.length;
+        data = allDocs.slice(skip, skip + limit);
+      } else {
+        [data, total] = await Promise.all([
+          StudentAdmission.find(filter)
+            .populate('class', 'class_text class_num')
+            .populate('studentUser', 'email')
+            .sort(sortObj)
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+          StudentAdmission.countDocuments(filter),
+        ]);
+      }
 
       return res.status(200).json({
         success: true,

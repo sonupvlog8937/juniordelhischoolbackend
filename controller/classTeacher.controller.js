@@ -3,7 +3,76 @@ require("dotenv").config();
 const ClassTeacher = require("../model/classTeacher.model");
 const Class = require("../model/class.model");
 const Teacher = require("../model/role/teacher.model");
+const HumanResource = require("../model/humanResource.model");
 const Section = require("../model/section.model");
+
+const formatHrTeacher = (record) => {
+    const data = record?.data || {};
+    return {
+        _id: record._id,
+        name: data.name || `${data.firstName || ""} ${data.lastName || ""}`.trim() || "Unknown",
+        email: data.email || "",
+        qualification: data.qualification || data.designation || "",
+        gender: data.gender || "",
+        staffRole: data.staffRole || "",
+        department: data.department || "",
+        contactNumber: data.contactNumber || "",
+    };
+};
+
+const formatTeacherDoc = (t) => ({
+    _id: t._id,
+    name: t.name || `${t.firstName || ""} ${t.lastName || ""}`.trim() || "Unknown",
+    email: t.email || "",
+    qualification: t.qualification || "",
+    gender: t.gender || "",
+    staffRole: t.staffRole || "Teacher",
+    department: t.department || "",
+    contactNumber: t.contactNumber || t.phone || "",
+});
+
+const attachTeachers = async (records) => {
+    const isArray = Array.isArray(records);
+    const list = isArray ? records : records ? [records] : [];
+    const teacherIds = [...new Set(
+        list
+            .map((item) => (item?.teacher && typeof item.teacher === "object" && item.teacher._id ? item.teacher._id : item?.teacher))
+            .filter(Boolean)
+            .map((id) => String(id))
+    )];
+
+    if (teacherIds.length === 0) {
+        return isArray ? list : list[0] || null;
+    }
+
+    const [teacherDocs, hrDocs] = await Promise.all([
+        Teacher.find({ _id: { $in: teacherIds } }).lean(),
+        HumanResource.find({ _id: { $in: teacherIds } }).lean(),
+    ]);
+
+    const teacherMap = new Map();
+    for (const hr of hrDocs) {
+        teacherMap.set(String(hr._id), formatHrTeacher(hr));
+    }
+    for (const t of teacherDocs) {
+        teacherMap.set(String(t._id), formatTeacherDoc(t));
+    }
+
+    const resolved = list.map((item) => {
+        if (!item) return item;
+        const rawId = item.teacher && typeof item.teacher === "object" && item.teacher._id
+            ? String(item.teacher._id)
+            : item.teacher
+                ? String(item.teacher)
+                : "";
+        return {
+            ...item,
+            teacher: rawId ? (teacherMap.get(rawId) || null) : null,
+        };
+    });
+
+    return isArray ? resolved : resolved[0] || null;
+};
 
 module.exports = {
     getAllClassTeacher: async (req, res) => {
@@ -17,17 +86,18 @@ module.exports = {
                 ClassTeacher.find(filter)
                 .populate('class')
                 .populate('sections')
-                .populate('teacher')
                 .sort({ createdAt: -1 })
                 .skip((page - 1) * limit)
-                .limit(limit),
+                .limit(limit)
+                .lean(),
                 ClassTeacher.countDocuments(filter),
             ]);
-            console.log("Fetched class teachers:", allClassTeacher);
+            const resolvedClassTeachers = await attachTeachers(allClassTeacher);
+            console.log("Fetched class teachers:", resolvedClassTeachers);
             res.status(200).json({
                 success: true,
                 message: "Success in fetching all Class Teacher assignments",
-                data: allClassTeacher,
+                data: resolvedClassTeachers,
                 pagination: { page, limit, total, totalPages: Math.max(Math.ceil(total / limit), 1) },
             });
         } catch (error) {
@@ -53,8 +123,13 @@ module.exports = {
             }
             const newClassTeacher = new ClassTeacher({ ...req.body, school: schoolId });
             const savedData = await newClassTeacher.save();
-            console.log("Data saved", savedData);
-            res.status(200).json({ success: true, data: savedData, message: "Class Teacher Assignment Created Successfully." });
+            const populatedRaw = await ClassTeacher.findById(savedData._id)
+                .populate('class')
+                .populate('sections')
+                .lean();
+            const populatedData = await attachTeachers(populatedRaw);
+            console.log("Data saved", populatedData);
+            res.status(200).json({ success: true, data: populatedData, message: "Class Teacher Assignment Created Successfully." });
         } catch (error) {
             console.log("ERROR in createClassTeacher", error);
             res.status(500).json({ success: false, message: "Failed Creation of Class Teacher Assignment." });
@@ -64,11 +139,12 @@ module.exports = {
     getClassTeacherWithId: async (req, res) => {
         try {
             const id = req.params.id;
-            const classTeacher = await ClassTeacher.findById(id)
+            const classTeacherRaw = await ClassTeacher.findById(id)
                 .populate('class')
                 .populate('sections')
-                .populate('teacher');
-            if (classTeacher) {
+                .lean();
+            if (classTeacherRaw) {
+                const classTeacher = await attachTeachers(classTeacherRaw);
                 res.status(200).json({ success: true, data: classTeacher });
             } else {
                 res.status(404).json({ success: false, message: "Class Teacher data not Available" });
@@ -96,10 +172,11 @@ module.exports = {
             });
             if (duplicate) return res.status(409).json({ success: false, message: "This teacher is already assigned to the selected class." });
             await ClassTeacher.findOneAndUpdate({ _id: id, school: schoolId }, { $set: { ...req.body } });
-            const classTeacherAfterUpdate = await ClassTeacher.findOne({ _id: id, school: schoolId })
+            const classTeacherRaw = await ClassTeacher.findOne({ _id: id, school: schoolId })
                 .populate('class')
                 .populate('sections')
-                .populate('teacher');
+                .lean();
+            const classTeacherAfterUpdate = await attachTeachers(classTeacherRaw);
             res.status(200).json({ success: true, message: "Class Teacher Assignment Updated", data: classTeacherAfterUpdate });
         } catch (error) {
             console.log("Error in updateClassTeacherWithId", error);
@@ -136,7 +213,6 @@ module.exports = {
             const schoolId = req.user.schoolId;
             
             // Get ALL staff from HumanResource collection (same as Manage Staff page)
-            const HumanResource = require('../model/humanResource.model');
             const hrStaffRecords = await HumanResource.find({
                 school: schoolId,
                 resource: { $in: ['add-staff', 'manage-staff'] }
@@ -159,19 +235,8 @@ module.exports = {
             console.log('📚 Teaching Staff filtered:', teachingStaff.length);
             
             // Format HR staff data like Teacher model (same as Manage Staff display)
-            const allTeachers = teachingStaff.map(record => {
-                const data = record.data || {};
-                return {
-                    _id: record._id,
-                    name: data.name || `${data.firstName || ''} ${data.lastName || ''}`.trim() || 'Unknown',
-                    email: data.email || '',
-                    qualification: data.qualification || data.designation || '',
-                    gender: data.gender || '',
-                    staffRole: data.staffRole || '',
-                    department: data.department || '',
-                    contactNumber: data.contactNumber || ''
-                };
-            }).filter(t => t.name && t.name !== 'Unknown')
+            const allTeachers = teachingStaff.map(formatHrTeacher)
+              .filter(t => t.name && t.name !== 'Unknown')
               .sort((a, b) => a.name.localeCompare(b.name));
             
             console.log('📚 Final formatted teachers:', allTeachers.length, 'teachers');
