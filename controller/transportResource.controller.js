@@ -1,6 +1,12 @@
+const mongoose = require("mongoose");
 const TransportResource = require("../model/transportResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const Student = require("../model/role/student.model");
+const {
+  stripParenSuffix,
+  escapeRegex: sharedEscapeRegex,
+  syncStudentUnpaidFeeCollections,
+} = require("../utils/studentTransportHostelFee");
 
 const resources = new Set([
   "routes",
@@ -153,6 +159,7 @@ module.exports = {
         payloadData = normalized;
         status = normalized.status;
       } else if (resource === "assign-student") {
+        const school = schoolId(req);
         const studentId = String(req.body.studentId || "").trim();
         if (!studentId) {
           return res.status(400).json({ success: false, message: "Student ID is required" });
@@ -161,10 +168,17 @@ module.exports = {
         const stoppageId = String(req.body.stoppageId || "").trim();
         if (!stoppageId) {
           await TransportResource.findOneAndDelete({
-            school: schoolId(req),
+            school,
             resource: "assign-student",
             "data.studentId": studentId,
           });
+          if (mongoose.Types.ObjectId.isValid(studentId)) {
+            await StudentAdmission.findOneAndUpdate(
+              { _id: studentId, school },
+              { $set: { transportEnabled: false, pickupPoint: "", modeOfTransport: "Self" } }
+            ).catch(() => {});
+            await syncStudentUnpaidFeeCollections(school, studentId).catch(() => {});
+          }
           return res.json({
             success: true,
             data: { studentId, stoppageId: "", currentStoppage: "" },
@@ -188,7 +202,7 @@ module.exports = {
 
         const upserted = await TransportResource.findOneAndUpdate(
           {
-            school: schoolId(req),
+            school,
             resource: "assign-student",
             "data.studentId": studentId,
           },
@@ -198,6 +212,18 @@ module.exports = {
           },
           { new: true, upsert: true, setDefaultsOnInsert: true }
         );
+
+        if (mongoose.Types.ObjectId.isValid(studentId)) {
+          const admDoc = await StudentAdmission.findOne({ _id: studentId, school }).select("modeOfTransport").lean();
+          if (admDoc) {
+            const nextSet = { transportEnabled: true, pickupPoint: stoppageName };
+            if (!admDoc.modeOfTransport || ["Self", "Walking", "Parent Drop"].includes(admDoc.modeOfTransport)) {
+              nextSet.modeOfTransport = "School Bus";
+            }
+            await StudentAdmission.updateOne({ _id: studentId, school }, { $set: nextSet }).catch(() => {});
+          }
+          await syncStudentUnpaidFeeCollections(school, studentId).catch(() => {});
+        }
 
         return res.json({
           success: true,
@@ -218,58 +244,6 @@ module.exports = {
 
         payloadData = normalized;
         status = normalized.status;
-      } else if (resource === "assign-student") {
-        const studentId = String(req.body.studentId || "").trim();
-        if (!studentId) {
-          return res.status(400).json({ success: false, message: "Student ID is required" });
-        }
-
-        const stoppageId = String(req.body.stoppageId || "").trim();
-        if (!stoppageId) {
-          await TransportResource.findOneAndDelete({
-            school: schoolId(req),
-            resource: "assign-student",
-            "data.studentId": studentId,
-          });
-          return res.json({
-            success: true,
-            data: { studentId, stoppageId: "", currentStoppage: "" },
-            message: "Student stoppage unassigned",
-          });
-        }
-
-        const stoppageName = String(req.body.stoppageName || "").trim();
-        const farePerStudent = Number(req.body.farePerStudent ?? 0) || 0;
-        const label = `${stoppageName} (${farePerStudent})`;
-
-        const assignPayload = {
-          studentId,
-          routeId: String(req.body.routeId || ""),
-          routeName: String(req.body.routeName || ""),
-          stoppageId,
-          stoppageName,
-          farePerStudent,
-          label,
-        };
-
-        const upserted = await TransportResource.findOneAndUpdate(
-          {
-            school: schoolId(req),
-            resource: "assign-student",
-            "data.studentId": studentId,
-          },
-          {
-            data: assignPayload,
-            status: "Active",
-          },
-          { new: true, upsert: true, setDefaultsOnInsert: true }
-        );
-
-        return res.json({
-          success: true,
-          data: upserted,
-          message: `Assigned ${label} successfully`,
-        });
       } else if (resource === "vehicles") {
         const normalized = normalizeVehiclePayload(req.body);
         if (!normalized.vehicleNo) {
@@ -440,6 +414,52 @@ module.exports = {
 
       if (!record) {
         return res.status(404).json({ success: false, message: "Record not found" });
+      }
+
+      if (resource === "stoppage") {
+        try {
+          const school = schoolId(req);
+          const updatedStopName = String(record.data?.stoppageName || "").trim();
+          const updatedFare = Number(record.data?.farePerStudent ?? 0) || 0;
+          const updatedLabel = `${updatedStopName} (${updatedFare})`;
+
+          const linkedAssignments = await TransportResource.find({
+            school,
+            resource: "assign-student",
+            "data.stoppageId": String(record._id),
+          }).lean();
+
+          const affectedStudentIds = new Set();
+          for (const asg of linkedAssignments) {
+            if (asg.data?.studentId) affectedStudentIds.add(String(asg.data.studentId));
+            await TransportResource.updateOne(
+              { _id: asg._id },
+              {
+                $set: {
+                  "data.stoppageName": updatedStopName,
+                  "data.farePerStudent": updatedFare,
+                  "data.label": updatedLabel,
+                },
+              }
+            );
+          }
+
+          if (updatedStopName) {
+            const admMatches = await StudentAdmission.find({
+              school,
+              pickupPoint: new RegExp(`^${sharedEscapeRegex(stripParenSuffix(updatedStopName))}$`, "i"),
+            })
+              .select("_id")
+              .lean();
+            for (const adm of admMatches) affectedStudentIds.add(String(adm._id));
+          }
+
+          for (const sid of affectedStudentIds) {
+            await syncStudentUnpaidFeeCollections(school, sid).catch(() => {});
+          }
+        } catch (syncErr) {
+          console.error("[transportResource.controller] stoppage fee sync error:", syncErr?.message);
+        }
       }
 
       const messageByResource = {

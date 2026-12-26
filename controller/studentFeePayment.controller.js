@@ -23,6 +23,16 @@ const Receptionist = require("../model/role/receptionist.model");
 const Teacher = require("../model/role/teacher.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const InventoryResource = require("../model/inventoryResource.model");
+const {
+  TRANSPORT_ITEM_REGEX,
+  HOSTEL_ITEM_REGEX,
+  extractGroupIdFromNote: sharedExtractGroupIdFromNote,
+  groupIdNoteRegex,
+  buildSchoolTransportHostelLookup,
+  resolveStudentTransportHostel,
+  buildEffectiveGroupItems,
+  syncStudentUnpaidFeeCollections,
+} = require("../utils/studentTransportHostelFee");
 
 const APPROVAL_CONFIG_MODULE = "fee_adjustment_approval";
 const APPROVAL_CONFIG_NAME = "Fee Adjustment Approval Settings";
@@ -101,8 +111,7 @@ function computeCollectionDbStatus(doc) {
 }
 
 function extractGroupIdFromNote(note = "") {
-  const match = String(note || "").match(/\[GROUP:([a-f0-9]{24})\]/i);
-  return match ? match[1] : null;
+  return sharedExtractGroupIdFromNote(note);
 }
 
 function extractSessionFromNote(note = "") {
@@ -532,6 +541,10 @@ const studentFeePaymentController = {
         return res.status(404).json({ success: false, message: "Student not found" });
       }
 
+      const lookup = await buildSchoolTransportHostelLookup(school);
+      const th = resolveStudentTransportHostel(student, lookup);
+      await syncStudentUnpaidFeeCollections(school, studentId, { studentDoc: student, lookup });
+
       const groupFilter = { school, status: "Active" };
       if (cleanSession) groupFilter.session = cleanSession;
       if (student.classId && mongoose.Types.ObjectId.isValid(student.classId)) {
@@ -597,13 +610,36 @@ const studentFeePaymentController = {
         const fine = round2(col.fineAmount || 0);
         const payStatus = computePayStatus(col);
 
-        const items =
-          Array.isArray(groupDoc?.items) && groupDoc.items.length
-            ? groupDoc.items.map((it) => ({
-                feeType: it.feeType,
-                amount: round2(it.amount),
-              }))
-            : [{ feeType: col.feeCode || col.feeGroup || "Fee", amount: totalFee }];
+        const rawItems =
+          Array.isArray(col.items) && col.items.length
+            ? col.items
+            : Array.isArray(groupDoc?.items) && groupDoc.items.length
+              ? groupDoc.items
+              : [{ feeType: col.feeCode || col.feeGroup || "Fee", amount: totalFee, source: "group", meta: "" }];
+
+        const items = rawItems.map((it) => ({
+          feeType: it.feeType,
+          amount: round2(it.amount),
+          source:
+            it.source ||
+            (TRANSPORT_ITEM_REGEX.test(String(it.feeType || ""))
+              ? "transport"
+              : HOSTEL_ITEM_REGEX.test(String(it.feeType || ""))
+                ? "hostel"
+                : "group"),
+          meta: it.meta || "",
+        }));
+
+        const transportAmount = round2(
+          items
+            .filter((it) => it.source === "transport" || TRANSPORT_ITEM_REGEX.test(String(it.feeType || "")))
+            .reduce((s, it) => s + (Number(it.amount) || 0), 0)
+        );
+        const hostelAmount = round2(
+          items
+            .filter((it) => it.source === "hostel" || HOSTEL_ITEM_REGEX.test(String(it.feeType || "")))
+            .reduce((s, it) => s + (Number(it.amount) || 0), 0)
+        );
 
         feeDetails.push({
           _id: String(col._id),
@@ -621,6 +657,8 @@ const studentFeePaymentController = {
           payStatus,
           note: col.note || "",
           items,
+          transportAmount,
+          hostelAmount,
           canRemove: paid <= 0,
           canSetDueDate: bal > 0,
         });
@@ -659,6 +697,12 @@ const studentFeePaymentController = {
           school: schoolDoc || { school_name: "School", address: "", phone: "", email: "" },
           student: {
             ...student,
+            transportEnabled: th.transportEnabled,
+            transportFee: th.transportFee,
+            transportLabel: th.transportLabel,
+            hostelEnabled: th.hostelEnabled,
+            hostelFee: th.hostelFee,
+            hostelLabel: th.hostelLabel,
             amountLeft: summary.amountLeft,
           },
           summary,
@@ -674,15 +718,22 @@ const studentFeePaymentController = {
             feeType: a.feeType || "General",
             description: a.reason || "",
           })),
-          availableGroups: availableGroups.map((g) => ({
-            _id: String(g._id),
-            name: g.name,
-            feeTerm: g.feeTerm,
-            totalAmount: round2(g.totalAmount),
-            dueDate: g.dueDate || null,
-            alreadyAssigned: assignedGroupIds.has(String(g._id)),
-            items: g.items || [],
-          })),
+          availableGroups: availableGroups.map((g) => {
+            const effective = buildEffectiveGroupItems(g.items, th);
+            return {
+              _id: String(g._id),
+              name: g.name,
+              feeTerm: g.feeTerm,
+              baseAmount: round2(g.totalAmount),
+              totalAmount: effective.totalAmount,
+              effectiveTotal: effective.totalAmount,
+              transportAddon: effective.addedTransport,
+              hostelAddon: effective.addedHostel,
+              dueDate: g.dueDate || null,
+              alreadyAssigned: assignedGroupIds.has(String(g._id)),
+              items: effective.items,
+            };
+          }),
           feeTypes: feeTypes.map((ft) => ({
             _id: String(ft._id),
             name: ft.name,
@@ -715,24 +766,29 @@ const studentFeePaymentController = {
         return res.status(400).json({ success: false, message: "Please select at least one Fee Group" });
       }
 
-      const [student, groups, activeRebates] = await Promise.all([
+      const [student, groups, activeRebates, lookup] = await Promise.all([
         resolveStudentRecord(school, studentId),
         StudentFeeGroup.find({ _id: { $in: ids }, school, status: "Active" }),
         FeeRebateRule.find({ school, status: "Active" }).lean(),
+        buildSchoolTransportHostelLookup(school),
       ]);
 
       if (!student) return res.status(404).json({ success: false, message: "Student not found" });
       if (!groups.length) return res.status(404).json({ success: false, message: "Selected fee group(s) not found" });
 
+      const th = resolveStudentTransportHostel(student, lookup);
+
       let assigned = 0;
       let skipped = 0;
+      let transportAddedCount = 0;
+      let hostelAddedCount = 0;
 
       for (const group of groups) {
         const tag = groupTag(group._id);
         const exists = await FeeCollection.findOne({
           school,
           student: studentId,
-          note: new RegExp(escapeRegex(tag)),
+          note: groupIdNoteRegex(group._id),
         }).lean();
 
         if (exists) {
@@ -740,21 +796,26 @@ const studentFeePaymentController = {
           continue;
         }
 
-        const discount = computeRebateForStudent(student.raw || student, group.items, activeRebates);
-        const netBalance = Math.max(0, round2(group.totalAmount - discount));
+        const effective = buildEffectiveGroupItems(group.items, th);
+        if (effective.addedTransport > 0) transportAddedCount += 1;
+        if (effective.addedHostel > 0) hostelAddedCount += 1;
+
+        const discount = computeRebateForStudent(student.raw || student, effective.items, activeRebates);
+        const netBalance = Math.max(0, round2(effective.totalAmount - discount));
 
         await FeeCollection.create({
           school,
           student: studentId,
           feeGroup: group.name,
-          feeCode: `${group.feeTerm} (${(group.items || []).map((i) => i.feeType).join(", ")})`,
+          feeCode: `${group.feeTerm} (${effective.items.map((i) => i.feeType).join(", ")})`,
           dueDate: group.dueDate || new Date(),
-          amount: round2(group.totalAmount),
+          amount: effective.totalAmount,
           paidAmount: 0,
           discountAmount: discount,
           fineAmount: 0,
           balance: netBalance,
           status: netBalance <= 0 ? "Paid" : "Pending",
+          items: effective.items,
           note: `${tag} Session: ${group.session || session} | Class: ${group.className} | Term: ${group.feeTerm}`,
           collectedBy: req.user?.id || school,
         });
@@ -774,7 +835,7 @@ const studentFeePaymentController = {
             groupId: group._id,
             name: group.name,
             feeTerm: group.feeTerm,
-            amount: round2(group.totalAmount),
+            amount: effective.totalAmount,
           };
           if (fga) {
             const existsInFga = (fga.groups || []).some((g) => String(g.groupId) === String(group._id));
@@ -809,10 +870,14 @@ const studentFeePaymentController = {
         });
       }
 
+      const addonParts = [];
+      if (transportAddedCount > 0) addonParts.push(`Transport ₹${th.transportFee.toLocaleString("en-IN")}`);
+      if (hostelAddedCount > 0) addonParts.push(`Hostel ₹${th.hostelFee.toLocaleString("en-IN")}`);
+
       res.status(201).json({
         success: true,
-        message: `Assigned ${assigned} fee group(s)${skipped ? ` (${skipped} already assigned)` : ""}`,
-        data: { assigned, skipped },
+        message: `Assigned ${assigned} fee group(s)${addonParts.length ? ` with ${addonParts.join(" + ")}` : ""}${skipped ? ` (${skipped} already assigned)` : ""}`,
+        data: { assigned, skipped, transportAddedCount, hostelAddedCount },
       });
     } catch (error) {
       handleError(res, error, "Unable to assign fee group to student");
@@ -1250,7 +1315,7 @@ const studentFeePaymentController = {
         return res.status(400).json({ success: false, message: "Invalid fee head type (must be Transport or Hostel)" });
       }
 
-      const headRegex = new RegExp(headType, "i");
+      const headRegex = /^transport$/i.test(headType) ? TRANSPORT_ITEM_REGEX : HOSTEL_ITEM_REGEX;
       const allCols = await FeeCollection.find({ school, student: studentId });
       const sessionCols = allCols.filter((c) => matchesSessionForCollection(c, cleanSession));
 
@@ -1287,7 +1352,19 @@ const studentFeePaymentController = {
         if (String(col.note || "").includes(purgeMarker)) continue;
 
         let headAmt = 0;
-        if (groupDoc?.items?.length) {
+        let updatedItems = null;
+        let updatedFeeCode = null;
+        if (Array.isArray(col.items) && col.items.length > 0) {
+          const isMatchItem = (it) =>
+            it.source === headType.toLowerCase() || headRegex.test(String(it.feeType || ""));
+          const matchedItems = col.items.filter(isMatchItem);
+          if (matchedItems.length > 0) {
+            headAmt = round2(matchedItems.reduce((s, it) => s + (Number(it.amount) || 0), 0));
+            updatedItems = col.items.filter((it) => !isMatchItem(it));
+            const term = extractTermFromCol(col, groupDoc);
+            updatedFeeCode = `${term} (${updatedItems.map((i) => i.feeType).join(", ") || "No Items"})`;
+          }
+        } else if (groupDoc?.items?.length) {
           headAmt = round2(
             groupDoc.items
               .filter((it) => headRegex.test(String(it.feeType || "")))
@@ -1301,7 +1378,10 @@ const studentFeePaymentController = {
           const deduct = Math.min(bal, headAmt);
           const newAmt = Math.max(round2(col.paidAmount || 0), round2((col.amount || 0) - deduct));
           col.note = `${col.note || ""} ${purgeMarker}`.trim();
-          await FeeCollection.updateOne({ _id: col._id }, { $set: { note: col.note } });
+          const metaSet = { note: col.note };
+          if (updatedItems !== null) metaSet.items = updatedItems;
+          if (updatedFeeCode !== null) metaSet.feeCode = updatedFeeCode;
+          await FeeCollection.updateOne({ _id: col._id }, { $set: metaSet });
           await persistCollectionAmounts(col, { amount: newAmt });
           totalReduced = round2(totalReduced + deduct);
           purgedCount += 1;
@@ -2075,7 +2155,8 @@ const studentFeePaymentController = {
 
         // Fee Type filter check
         if (feeTypeSet.size > 0) {
-          const itemTypes = (groupDoc?.items || []).map((i) => String(i.feeType || "").trim().toLowerCase());
+          const effectiveItemList = Array.isArray(col.items) && col.items.length > 0 ? col.items : groupDoc?.items || [];
+          const itemTypes = effectiveItemList.map((i) => String(i.feeType || "").trim().toLowerCase());
           const codeLower = String(col.feeCode || "").toLowerCase();
           const groupLower = String(col.feeGroup || "").toLowerCase();
           const matchedType =
@@ -2469,7 +2550,8 @@ const studentFeePaymentController = {
         if (termSet.size > 0 && !termSet.has(term)) continue;
 
         if (feeTypeSet.size > 0) {
-          const itemTypes = (groupDoc?.items || []).map((i) => String(i.feeType || "").trim().toLowerCase());
+          const effectiveItemList = Array.isArray(col.items) && col.items.length > 0 ? col.items : groupDoc?.items || [];
+          const itemTypes = effectiveItemList.map((i) => String(i.feeType || "").trim().toLowerCase());
           const codeLower = String(col.feeCode || "").toLowerCase();
           const groupLower = String(col.feeGroup || "").toLowerCase();
           const matchedType =
@@ -2516,14 +2598,18 @@ const studentFeePaymentController = {
             const key = canonicalFeeType("Back Dues");
             if (!feeTypeColumns.includes(key)) feeTypeColumns.push(key);
             agg.feeTypeBalances[key] = round2((agg.feeTypeBalances[key] || 0) + bal);
-          } else if (Array.isArray(groupDoc?.items) && groupDoc.items.length > 0) {
-            const itemsTotal = groupDoc.items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+          } else if (
+            (Array.isArray(col.items) && col.items.length > 0) ||
+            (Array.isArray(groupDoc?.items) && groupDoc.items.length > 0)
+          ) {
+            const breakdownItems = Array.isArray(col.items) && col.items.length > 0 ? col.items : groupDoc.items;
+            const itemsTotal = breakdownItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
             let remaining = bal;
-            groupDoc.items.forEach((it, idx) => {
+            breakdownItems.forEach((it, idx) => {
               const key = canonicalFeeType(it.feeType);
               if (!feeTypeColumns.includes(key)) feeTypeColumns.push(key);
               const share =
-                idx === groupDoc.items.length - 1
+                idx === breakdownItems.length - 1
                   ? remaining
                   : itemsTotal > 0
                     ? round2((bal * (Number(it.amount) || 0)) / itemsTotal)
@@ -2841,7 +2927,8 @@ const studentFeePaymentController = {
         if (termSet.size > 0 && !termSet.has(term)) continue;
 
         if (feeTypeSet.size > 0) {
-          const itemTypes = (groupDoc?.items || []).map((i) => String(i.feeType || "").trim().toLowerCase());
+          const effectiveItemList = Array.isArray(col.items) && col.items.length > 0 ? col.items : groupDoc?.items || [];
+          const itemTypes = effectiveItemList.map((i) => String(i.feeType || "").trim().toLowerCase());
           const codeLower = String(col.feeCode || "").toLowerCase();
           const groupLower = String(col.feeGroup || "").toLowerCase();
           const matchedType =
@@ -2890,13 +2977,17 @@ const studentFeePaymentController = {
           if (bal > 0) {
             if (/\[BACKDUE:/i.test(String(col.note || "")) || /^back dues$/i.test(String(col.feeGroup || ""))) {
               agg.termHeadMap[term]["Back Dues"] = round2((agg.termHeadMap[term]["Back Dues"] || 0) + bal);
-            } else if (Array.isArray(groupDoc?.items) && groupDoc.items.length > 0) {
-              const itemsTotal = groupDoc.items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+            } else if (
+              (Array.isArray(col.items) && col.items.length > 0) ||
+              (Array.isArray(groupDoc?.items) && groupDoc.items.length > 0)
+            ) {
+              const breakdownItems = Array.isArray(col.items) && col.items.length > 0 ? col.items : groupDoc.items;
+              const itemsTotal = breakdownItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
               let remaining = bal;
-              groupDoc.items.forEach((it, idx) => {
+              breakdownItems.forEach((it, idx) => {
                 const hName = String(it.feeType || "Fee").trim();
                 const share =
-                  idx === groupDoc.items.length - 1
+                  idx === breakdownItems.length - 1
                     ? remaining
                     : itemsTotal > 0
                       ? round2((bal * (Number(it.amount) || 0)) / itemsTotal)
@@ -4058,12 +4149,18 @@ const studentFeePaymentController = {
 
         // Build per-term Fee Type Details string for Demand Notice preview + row expansion
         let detailsText = "";
-        if (Array.isArray(groupDoc?.items) && groupDoc.items.length > 0 && bal > 0) {
-          const itemsSum = groupDoc.items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+        const breakdownItems =
+          Array.isArray(col.items) && col.items.length > 0
+            ? col.items
+            : Array.isArray(groupDoc?.items) && groupDoc.items.length > 0
+              ? groupDoc.items
+              : [];
+        if (breakdownItems.length > 0 && bal > 0) {
+          const itemsSum = breakdownItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
           let rem = bal;
           const parts = [];
-          groupDoc.items.forEach((it, idx) => {
-            const share = idx === groupDoc.items.length - 1 ? rem : itemsSum > 0 ? round2((bal * (Number(it.amount) || 0)) / itemsSum) : 0;
+          breakdownItems.forEach((it, idx) => {
+            const share = idx === breakdownItems.length - 1 ? rem : itemsSum > 0 ? round2((bal * (Number(it.amount) || 0)) / itemsSum) : 0;
             rem = Math.max(0, round2(rem - share));
             if (share > 0) parts.push(`${it.feeType}: ${share}`);
           });

@@ -8,6 +8,10 @@ const SectionModel = require('../../model/section.model');
 const MasterConfiguration = require('../../model/masterConfiguration.model');
 const TransportResource = require('../../model/transportResource.model');
 const HostelResource = require('../../model/hostelResource.model');
+const {
+  syncStudentAdmissionTransportHostelResources,
+  syncStudentUnpaidFeeCollections,
+} = require('../../utils/studentTransportHostelFee');
 const School = require('../../model/role/school.model');
 const Student = require('../../model/role/student.model');
 const Parent = require('../../model/role/parent.model');
@@ -370,6 +374,11 @@ const applySingleStudentFieldUpdate = async (schoolId, studentId, field, rawValu
   if (updated.studentUser && Object.keys(studentUserSync).length) {
     const userId = typeof updated.studentUser === 'object' ? updated.studentUser._id : updated.studentUser;
     await Student.findByIdAndUpdate(userId, { $set: studentUserSync }).catch(() => {});
+  }
+
+  if (['modeOfTransport', 'pickupPoint', 'hostelRoomType', 'studentType'].includes(cleanField)) {
+    await syncStudentAdmissionTransportHostelResources(schoolId, updated).catch(() => {});
+    await syncStudentUnpaidFeeCollections(schoolId, updated._id, { studentDoc: updated }).catch(() => {});
   }
 
   return { data: updated };
@@ -767,6 +776,8 @@ module.exports = {
         parentPassword: parentPassword,
       });
       
+      await syncStudentAdmissionTransportHostelResources(schoolId, student).catch(() => {});
+
       const populated = await StudentAdmission.findById(student._id).populate('class', 'class_text class_num');
       
       return res.status(201).json({ 
@@ -878,6 +889,8 @@ module.exports = {
       ).populate('class', 'class_text class_num');
 
       if (!student) return res.status(404).json({ success: false, message: 'Student admission not found.' });
+      await syncStudentAdmissionTransportHostelResources(schoolId, student).catch(() => {});
+      await syncStudentUnpaidFeeCollections(schoolId, student._id, { studentDoc: student }).catch(() => {});
       return res.status(200).json({ success: true, message: 'Student admission updated successfully.', data: student });
     } catch (error) {
       console.error('updateStudent error', error);

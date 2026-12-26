@@ -76,6 +76,15 @@ const feeCollectionSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    items: [
+      {
+        feeTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "FeeType", default: null },
+        feeType: { type: String, trim: true, default: "" },
+        amount: { type: Number, default: 0 },
+        source: { type: String, enum: ["group", "transport", "hostel", "custom"], default: "group" },
+        meta: { type: String, default: "" },
+      },
+    ],
     discountGroup: {
       type: String,
       default: "",

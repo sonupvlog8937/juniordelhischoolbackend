@@ -1,6 +1,12 @@
+const mongoose = require("mongoose");
 const HostelResource = require("../model/hostelResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const Student = require("../model/role/student.model");
+const {
+  stripParenSuffix,
+  escapeRegex: sharedEscapeRegex,
+  syncStudentUnpaidFeeCollections,
+} = require("../utils/studentTransportHostelFee");
 
 const resources = new Set(["room-type", "hostels", "rooms", "assign-fee"]);
 
@@ -161,6 +167,7 @@ module.exports = {
         payloadData = normalized;
         status = normalized.status;
       } else if (resource === "assign-fee") {
+        const school = schoolId(req);
         const studentId = String(req.body.studentId || "").trim();
         if (!studentId) {
           return res.status(400).json({ success: false, message: "Student ID is required" });
@@ -169,10 +176,17 @@ module.exports = {
         const roomTypeId = String(req.body.roomTypeId || "").trim();
         if (!roomTypeId) {
           await HostelResource.findOneAndDelete({
-            school: schoolId(req),
+            school,
             resource: "assign-fee",
             "data.studentId": studentId,
           });
+          if (mongoose.Types.ObjectId.isValid(studentId)) {
+            await StudentAdmission.findOneAndUpdate(
+              { _id: studentId, school },
+              { $set: { hostelEnabled: false, hostelRoomType: "" } }
+            ).catch(() => {});
+            await syncStudentUnpaidFeeCollections(school, studentId).catch(() => {});
+          }
           return res.json({
             success: true,
             data: { studentId, roomTypeId: "" },
@@ -194,7 +208,7 @@ module.exports = {
 
         const upserted = await HostelResource.findOneAndUpdate(
           {
-            school: schoolId(req),
+            school,
             resource: "assign-fee",
             "data.studentId": studentId,
           },
@@ -204,6 +218,14 @@ module.exports = {
           },
           { new: true, upsert: true, setDefaultsOnInsert: true }
         );
+
+        if (mongoose.Types.ObjectId.isValid(studentId)) {
+          await StudentAdmission.findOneAndUpdate(
+            { _id: studentId, school },
+            { $set: { hostelEnabled: true, hostelRoomType: roomTypeName } }
+          ).catch(() => {});
+          await syncStudentUnpaidFeeCollections(school, studentId).catch(() => {});
+        }
 
         return res.json({
           success: true,
@@ -234,56 +256,6 @@ module.exports = {
 
         payloadData = normalized;
         status = normalized.status;
-      } else if (resource === "assign-fee") {
-        const studentId = String(req.body.studentId || "").trim();
-        if (!studentId) {
-          return res.status(400).json({ success: false, message: "Student ID is required" });
-        }
-
-        const roomTypeId = String(req.body.roomTypeId || "").trim();
-        if (!roomTypeId) {
-          await HostelResource.findOneAndDelete({
-            school: schoolId(req),
-            resource: "assign-fee",
-            "data.studentId": studentId,
-          });
-          return res.json({
-            success: true,
-            data: { studentId, roomTypeId: "" },
-            message: "Hostel room type unassigned",
-          });
-        }
-
-        const roomTypeName = String(req.body.roomTypeName || "").trim();
-        const rent = Number(req.body.rent ?? 0) || 0;
-        const label = `${roomTypeName} (${rent})`;
-
-        const assignPayload = {
-          studentId,
-          roomTypeId,
-          roomTypeName,
-          rent,
-          label,
-        };
-
-        const upserted = await HostelResource.findOneAndUpdate(
-          {
-            school: schoolId(req),
-            resource: "assign-fee",
-            "data.studentId": studentId,
-          },
-          {
-            data: assignPayload,
-            status: "Active",
-          },
-          { new: true, upsert: true, setDefaultsOnInsert: true }
-        );
-
-        return res.json({
-          success: true,
-          data: upserted,
-          message: `Assigned ${label} successfully`,
-        });
       } else if (resource === "rooms") {
         const normalized = normalizeRoomPayload(req.body);
         if (!normalized.roomNumber) {
@@ -295,56 +267,6 @@ module.exports = {
 
         payloadData = normalized;
         status = normalized.status;
-      } else if (resource === "assign-fee") {
-        const studentId = String(req.body.studentId || "").trim();
-        if (!studentId) {
-          return res.status(400).json({ success: false, message: "Student ID is required" });
-        }
-
-        const roomTypeId = String(req.body.roomTypeId || "").trim();
-        if (!roomTypeId) {
-          await HostelResource.findOneAndDelete({
-            school: schoolId(req),
-            resource: "assign-fee",
-            "data.studentId": studentId,
-          });
-          return res.json({
-            success: true,
-            data: { studentId, roomTypeId: "" },
-            message: "Hostel room type unassigned",
-          });
-        }
-
-        const roomTypeName = String(req.body.roomTypeName || "").trim();
-        const rent = Number(req.body.rent ?? 0) || 0;
-        const label = `${roomTypeName} (${rent})`;
-
-        const assignPayload = {
-          studentId,
-          roomTypeId,
-          roomTypeName,
-          rent,
-          label,
-        };
-
-        const upserted = await HostelResource.findOneAndUpdate(
-          {
-            school: schoolId(req),
-            resource: "assign-fee",
-            "data.studentId": studentId,
-          },
-          {
-            data: assignPayload,
-            status: "Active",
-          },
-          { new: true, upsert: true, setDefaultsOnInsert: true }
-        );
-
-        return res.json({
-          success: true,
-          data: upserted,
-          message: `Assigned ${label} successfully`,
-        });
       }
 
       const record = await HostelResource.create({
@@ -481,6 +403,52 @@ module.exports = {
 
       if (!record) {
         return res.status(404).json({ success: false, message: "Record not found" });
+      }
+
+      if (resource === "room-type") {
+        try {
+          const school = schoolId(req);
+          const updatedRtName = String(record.data?.roomType || "").trim();
+          const updatedRent = Number(record.data?.rent ?? 0) || 0;
+          const updatedLabel = `${updatedRtName} (${updatedRent})`;
+
+          const linkedAssignments = await HostelResource.find({
+            school,
+            resource: "assign-fee",
+            "data.roomTypeId": String(record._id),
+          }).lean();
+
+          const affectedStudentIds = new Set();
+          for (const asg of linkedAssignments) {
+            if (asg.data?.studentId) affectedStudentIds.add(String(asg.data.studentId));
+            await HostelResource.updateOne(
+              { _id: asg._id },
+              {
+                $set: {
+                  "data.roomTypeName": updatedRtName,
+                  "data.rent": updatedRent,
+                  "data.label": updatedLabel,
+                },
+              }
+            );
+          }
+
+          if (updatedRtName) {
+            const admMatches = await StudentAdmission.find({
+              school,
+              hostelRoomType: new RegExp(`^${sharedEscapeRegex(stripParenSuffix(updatedRtName))}$`, "i"),
+            })
+              .select("_id")
+              .lean();
+            for (const adm of admMatches) affectedStudentIds.add(String(adm._id));
+          }
+
+          for (const sid of affectedStudentIds) {
+            await syncStudentUnpaidFeeCollections(school, sid).catch(() => {});
+          }
+        } catch (syncErr) {
+          console.error("[hostelResource.controller] room-type fee sync error:", syncErr?.message);
+        }
       }
 
       const messageByResource = {

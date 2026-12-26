@@ -17,6 +17,16 @@ const TransportRoute = require("../model/transport.model");
 const TransportResource = require("../model/transportResource.model");
 const HostelResource = require("../model/hostelResource.model");
 const {
+  TRANSPORT_ITEM_REGEX,
+  HOSTEL_ITEM_REGEX,
+  groupIdNoteRegex,
+  isPurgedTransport,
+  isPurgedHostel,
+  buildSchoolTransportHostelLookup,
+  resolveStudentTransportHostel,
+  buildEffectiveGroupItems,
+} = require("../utils/studentTransportHostelFee");
+const {
   normalizeTermKey,
   parseOptionalDate,
   getSessionMonthTerms,
@@ -572,11 +582,14 @@ module.exports = {
         return res.status(400).json({ success: false, message: "Activate this fee group before assigning to students" });
       }
 
-      const [students, activeRebates] = await Promise.all([
+      const [students, activeRebates, lookup] = await Promise.all([
         StudentAdmission.find({ school, class: group.classId, isDisabled: { $ne: true } })
-          .select("_id firstName lastName category gender")
+          .select(
+            "_id firstName lastName admissionNo category gender modeOfTransport transportEnabled route pickupPoint hostelEnabled hostelRoomType hostel roomNumber studentType feesDetails"
+          )
           .lean(),
         FeeRebateRule.find({ school, status: "Active" }).lean(),
+        buildSchoolTransportHostelLookup(school),
       ]);
 
       if (!students.length) {
@@ -590,7 +603,7 @@ module.exports = {
       const existingDues = await FeeCollection.find({
         school,
         student: { $in: students.map((s) => s._id) },
-        note: new RegExp(escapeRegex(tag)),
+        note: groupIdNoteRegex(group._id),
       });
       const existingByStudent = new Map(existingDues.map((d) => [String(d.student), d]));
 
@@ -598,24 +611,34 @@ module.exports = {
       let refreshedCount = 0;
       let skippedCount = 0;
       let rebatesApplied = 0;
+      let transportAddedStudents = 0;
+      let hostelAddedStudents = 0;
 
       for (const student of students) {
         const sid = String(student._id);
-        const discount = computeRebateForStudent(student, group.items, activeRebates);
-        if (discount > 0) rebatesApplied += 1;
-        const netBalance = Math.max(0, Number((group.totalAmount - discount).toFixed(2)));
         const existingDue = existingByStudent.get(sid);
+        const th = resolveStudentTransportHostel(student, lookup);
+        const effective = buildEffectiveGroupItems(group.items, th, {
+          includeTransport: !isPurgedTransport(existingDue?.note),
+          includeHostel: !isPurgedHostel(existingDue?.note),
+        });
+        const discount = computeRebateForStudent(student, effective.items, activeRebates);
+        if (discount > 0) rebatesApplied += 1;
+        const netBalance = Math.max(0, Number((effective.totalAmount - discount).toFixed(2)));
 
         if (existingDue) {
           if (isReassign && existingDue.status === "Pending" && (existingDue.paidAmount || 0) <= 0) {
             existingDue.feeGroup = group.name;
-            existingDue.feeCode = `${group.feeTerm} (${group.items.map((i) => i.feeType).join(", ")})`;
-            existingDue.amount = group.totalAmount;
+            existingDue.feeCode = `${group.feeTerm} (${effective.items.map((i) => i.feeType).join(", ")})`;
+            existingDue.items = effective.items;
+            existingDue.amount = effective.totalAmount;
             existingDue.discountAmount = discount;
-            existingDue.balance = Math.max(0, Number((group.totalAmount - discount + (existingDue.fineAmount || 0)).toFixed(2)));
+            existingDue.balance = Math.max(0, Number((effective.totalAmount - discount + (existingDue.fineAmount || 0)).toFixed(2)));
             existingDue.dueDate = group.dueDate || existingDue.dueDate;
             await existingDue.save();
             refreshedCount += 1;
+            if (effective.addedTransport > 0) transportAddedStudents += 1;
+            if (effective.addedHostel > 0) hostelAddedStudents += 1;
           } else {
             skippedCount += 1;
           }
@@ -626,18 +649,21 @@ module.exports = {
           school,
           student: student._id,
           feeGroup: group.name,
-          feeCode: `${group.feeTerm} (${group.items.map((i) => i.feeType).join(", ")})`,
+          feeCode: `${group.feeTerm} (${effective.items.map((i) => i.feeType).join(", ")})`,
           dueDate: group.dueDate || new Date(),
-          amount: group.totalAmount,
+          amount: effective.totalAmount,
           paidAmount: 0,
           discountAmount: discount,
           fineAmount: 0,
           balance: netBalance,
           status: netBalance <= 0 ? "Paid" : "Pending",
+          items: effective.items,
           note: `${tag} Session: ${group.session} | Class: ${group.className} | Term: ${group.feeTerm}`,
           collectedBy: req.user?.id || school,
         });
         newlyAssigned += 1;
+        if (effective.addedTransport > 0) transportAddedStudents += 1;
+        if (effective.addedHostel > 0) hostelAddedStudents += 1;
       }
 
       const assignedSet = new Set([
@@ -650,10 +676,23 @@ module.exports = {
       await group.save();
 
       const actionLabel = isReassign ? "Re-assigned" : "Assigned";
+      const extras = [];
+      if (transportAddedStudents) extras.push(`${transportAddedStudents} with Transport`);
+      if (hostelAddedStudents) extras.push(`${hostelAddedStudents} with Hostel`);
+      if (rebatesApplied) extras.push(`${rebatesApplied} rebate(s) applied`);
+
       res.json({
         success: true,
-        message: `${actionLabel} ${group.name} (${group.feeTerm}) — ${newlyAssigned} new, ${refreshedCount} refreshed, ${skippedCount} already assigned${rebatesApplied ? ` (${rebatesApplied} rebate(s) applied)` : ""}`,
-        data: { group: group.toObject(), newlyAssigned, refreshedCount, skippedCount, rebatesApplied },
+        message: `${actionLabel} ${group.name} (${group.feeTerm}) — ${newlyAssigned} new, ${refreshedCount} refreshed, ${skippedCount} already assigned${extras.length ? ` (${extras.join(", ")})` : ""}`,
+        data: {
+          group: group.toObject(),
+          newlyAssigned,
+          refreshedCount,
+          skippedCount,
+          rebatesApplied,
+          transportAddedStudents,
+          hostelAddedStudents,
+        },
       });
     } catch (error) {
       handleError(res, error, "Unable to assign fee group to students");
@@ -671,7 +710,7 @@ module.exports = {
       const group = await StudentFeeGroup.findOne({ _id: id, school });
       if (!group) return res.status(404).json({ success: false, message: "Fee group not found" });
 
-      const tagRegex = new RegExp(escapeRegex(groupTag(group._id)));
+      const tagRegex = groupIdNoteRegex(group._id);
       const del = await FeeCollection.deleteMany({
         school,
         status: "Pending",
@@ -708,7 +747,7 @@ module.exports = {
       const group = await StudentFeeGroup.findOne({ _id: id, school });
       if (!group) return res.status(404).json({ success: false, message: "Fee group not found" });
 
-      const transportRegex = /transport|bus|conveyance/i;
+      const transportRegex = TRANSPORT_ITEM_REGEX;
       const beforeItems = group.items || [];
       const removedItems = beforeItems.filter((i) => transportRegex.test(i.feeType));
       const keptItems = beforeItems.filter((i) => !transportRegex.test(i.feeType));
@@ -719,19 +758,36 @@ module.exports = {
         group.totalAmount = Number(keptItems.reduce((s, i) => s + (Number(i.amount) || 0), 0).toFixed(2));
       }
 
-      // Adjust unpaid pending dues for this group if transport was part of it
-      const tagRegex = new RegExp(escapeRegex(groupTag(group._id)));
+      // Adjust unpaid pending dues for this group (both group-level and per-student Transport items)
+      const tagRegex = groupIdNoteRegex(group._id);
       let adjustedDues = 0;
-      if (removedAmount > 0) {
-        const pendingDues = await FeeCollection.find({
-          school,
-          status: "Pending",
-          paidAmount: { $lte: 0 },
-          note: tagRegex,
-        });
-        for (const due of pendingDues) {
+      const pendingDues = await FeeCollection.find({
+        school,
+        status: "Pending",
+        paidAmount: { $lte: 0 },
+        note: tagRegex,
+      });
+      for (const due of pendingDues) {
+        let changed = false;
+        if (Array.isArray(due.items) && due.items.length > 0) {
+          const keptDueItems = due.items.filter(
+            (i) => i.source !== "transport" && !transportRegex.test(String(i.feeType || ""))
+          );
+          if (keptDueItems.length !== due.items.length) {
+            due.items = keptDueItems;
+            due.amount = Number(keptDueItems.reduce((s, i) => s + (Number(i.amount) || 0), 0).toFixed(2));
+            due.feeCode = `${group.feeTerm} (${keptDueItems.map((i) => i.feeType).join(", ") || "No Items"})`;
+            changed = true;
+          }
+        } else if (removedAmount > 0) {
           due.amount = group.totalAmount;
           due.feeCode = `${group.feeTerm} (${group.items.map((i) => i.feeType).join(", ") || "No Items"})`;
+          changed = true;
+        }
+        if (changed) {
+          if (!isPurgedTransport(due.note)) {
+            due.note = `${due.note || ""} [PURGED:TRANSPORT]`.trim();
+          }
           due.balance = Math.max(0, Number((due.amount - (due.discountAmount || 0) + (due.fineAmount || 0)).toFixed(2)));
           await due.save();
           adjustedDues += 1;
@@ -792,7 +848,7 @@ module.exports = {
 
       let affectedDues = 0;
       if (applyToUnpaid) {
-        const tagRegex = new RegExp(escapeRegex(groupTag(group._id)));
+        const tagRegex = groupIdNoteRegex(group._id);
         const pendingDues = await FeeCollection.find({
           school,
           status: { $in: ["Pending", "Partial"] },
@@ -864,7 +920,7 @@ module.exports = {
       const group = await StudentFeeGroup.findOne({ _id: id, school });
       if (!group) return res.status(404).json({ success: false, message: "Fee group not found" });
 
-      const tagRegex = new RegExp(escapeRegex(groupTag(group._id)));
+      const tagRegex = groupIdNoteRegex(group._id);
       const duesWithFine = await FeeCollection.find({
         school,
         status: { $in: ["Pending", "Partial"] },
@@ -955,15 +1011,13 @@ module.exports = {
         admissionsAll,
         legacyStudentsAll,
         groups,
-        transportRoutes,
-        transportResources,
-        hostelResources,
+        transportHostelLookup,
         existingAssignments,
       ] = await Promise.all([
         Class.findOne({ _id: classObjId, school }).select("_id class_text class_num").lean(),
         StudentAdmission.find(admissionFilter)
           .select(
-            "_id firstName lastName admissionNo rollNumber class section category gender transportEnabled route pickupPoint hostelEnabled hostel roomNumber feesDetails studentUser"
+            "_id firstName lastName admissionNo rollNumber class section category gender modeOfTransport transportEnabled route pickupPoint hostelEnabled hostelRoomType hostel roomNumber studentType feesDetails studentUser"
           )
           .sort({ admissionNo: 1, firstName: 1 })
           .lean(),
@@ -972,9 +1026,7 @@ module.exports = {
           .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentFeeGroup.find(groupFilter).sort({ termOrder: 1, name: 1, createdAt: 1 }).lean(),
-        TransportRoute.find({ school }).select("_id fare route_name").lean(),
-        TransportResource.find({ school, resource: { $in: ["assign-student", "stoppage", "routes"] } }).lean(),
-        HostelResource.find({ school, resource: { $in: ["assign-fee", "rooms"] } }).lean(),
+        buildSchoolTransportHostelLookup(school),
         session
           ? FeeGroupAssignment.find({ school, session }).lean()
           : FeeGroupAssignment.find({ school }).lean(),
@@ -1022,101 +1074,20 @@ module.exports = {
 
       const classLabel = classDoc?.class_text || (classDoc ? `Class ${classDoc.class_num}` : "");
 
-      // Build Transport Fee lookup maps
-      const routeFareById = new Map(transportRoutes.map((r) => [String(r._id), Number(r.fare) || 0]));
-      const stoppageFareByName = new Map();
-      const assignedTransportByStudent = new Map();
-
-      transportResources.forEach((tr) => {
-        const d = tr.data || {};
-        if (tr.resource === "stoppage") {
-          const stopName = String(d.stoppageName || d.name || d.stopName || "").trim().toLowerCase();
-          const fee = Number(d.fare ?? d.fee ?? d.amount ?? d.monthlyFee ?? 0) || 0;
-          if (stopName && fee > 0) stoppageFareByName.set(stopName, fee);
-        } else if (tr.resource === "assign-student") {
-          const sid = String(d.studentId || d.student || "").trim();
-          const adm = String(d.admissionNo || "").trim().toLowerCase();
-          const fee = Number(d.fare ?? d.fee ?? d.amount ?? d.transportFee ?? d.monthlyFee ?? 0) || 0;
-          if (sid) assignedTransportByStudent.set(sid, fee);
-          if (adm && fee > 0) assignedTransportByStudent.set(`adm:${adm}`, fee);
-        }
-      });
-
-      // Build Hostel Fee lookup maps
-      const roomFeeByNumber = new Map();
-      const assignedHostelByStudent = new Map();
-
-      hostelResources.forEach((hr) => {
-        const d = hr.data || {};
-        if (hr.resource === "rooms") {
-          const rNo = String(d.roomNumber || d.roomNo || d.name || "").trim().toLowerCase();
-          const fee = Number(d.costPerBed ?? d.fee ?? d.amount ?? d.monthlyFee ?? 0) || 0;
-          if (rNo && fee > 0) roomFeeByNumber.set(rNo, fee);
-        } else if (hr.resource === "assign-fee") {
-          const sid = String(d.studentId || d.student || "").trim();
-          const adm = String(d.admissionNo || "").trim().toLowerCase();
-          const fee = Number(d.fee ?? d.amount ?? d.hostelFee ?? d.monthlyFee ?? d.totalAmount ?? 0) || 0;
-          if (sid) assignedHostelByStudent.set(sid, fee);
-          if (adm && fee > 0) assignedHostelByStudent.set(`adm:${adm}`, fee);
-        }
-      });
-
       // Map existing assignments by studentId
       const assignmentByStudent = new Map();
       existingAssignments.forEach((a) => {
         if (a.studentId) assignmentByStudent.set(String(a.studentId), a);
       });
 
-      const resolveFeeFromItems = (student, regex) => {
-        let sum = 0;
-        (student.feesDetails || []).forEach((fd) => {
-          (fd.feeItems || []).forEach((fi) => {
-            if (regex.test(String(fi.feesType || ""))) {
-              sum += Number(fi.amount) || 0;
-            }
-          });
-        });
-        return sum;
-      };
-
       let withTransport = 0;
       let withHostel = 0;
 
       const studentRows = students.map((s) => {
         const sid = String(s._id);
-        const admKey = `adm:${String(s.admissionNo || "").trim().toLowerCase()}`;
-
-        let transportFee =
-          assignedTransportByStudent.get(sid) ??
-          assignedTransportByStudent.get(admKey) ??
-          0;
-        if (!transportFee && s.transportEnabled) {
-          const stopKey = String(s.pickupPoint || "").trim().toLowerCase();
-          transportFee =
-            (stopKey && stoppageFareByName.get(stopKey)) ||
-            (s.route && routeFareById.get(String(s.route))) ||
-            resolveFeeFromItems(s, /transport|bus|conveyance/i) ||
-            0;
-        } else if (!transportFee) {
-          transportFee = resolveFeeFromItems(s, /transport|bus|conveyance/i) || 0;
-        }
-
-        let hostelFee =
-          assignedHostelByStudent.get(sid) ??
-          assignedHostelByStudent.get(admKey) ??
-          0;
-        if (!hostelFee && s.hostelEnabled) {
-          const roomKey = String(s.roomNumber || "").trim().toLowerCase();
-          hostelFee =
-            (roomKey && roomFeeByNumber.get(roomKey)) ||
-            resolveFeeFromItems(s, /hostel|boarding/i) ||
-            0;
-        } else if (!hostelFee) {
-          hostelFee = resolveFeeFromItems(s, /hostel|boarding/i) || 0;
-        }
-
-        transportFee = Number(transportFee) || 0;
-        hostelFee = Number(hostelFee) || 0;
+        const th = resolveStudentTransportHostel(s, transportHostelLookup);
+        const transportFee = th.transportFee;
+        const hostelFee = th.hostelFee;
         if (transportFee > 0) withTransport += 1;
         if (hostelFee > 0) withHostel += 1;
 
@@ -1134,7 +1105,9 @@ module.exports = {
           category: s.category || "",
           gender: s.gender || "",
           transportFee,
+          transportLabel: th.transportLabel,
           hostelFee,
+          hostelLabel: th.hostelLabel,
           assignedGroups: (existingAsg?.groups || []).map((g) => ({
             groupId: g.groupId ? String(g.groupId) : null,
             name: g.name,
@@ -1211,11 +1184,11 @@ module.exports = {
         return res.status(400).json({ success: false, message: "Please select at least one fee group" });
       }
 
-      const [admissionStudents, legacyStudents, groups, activeRebates, classDoc, transportRoutes, transportResources, hostelResources] =
+      const [admissionStudents, legacyStudents, groups, activeRebates, classDoc, transportHostelLookup] =
         await Promise.all([
           StudentAdmission.find({ _id: { $in: validStudentIds }, school })
             .select(
-              "_id firstName lastName admissionNo class section category gender transportEnabled route pickupPoint hostelEnabled hostel roomNumber feesDetails"
+              "_id firstName lastName admissionNo class section category gender modeOfTransport transportEnabled route pickupPoint hostelEnabled hostelRoomType hostel roomNumber studentType feesDetails"
             )
             .lean(),
           Student.find({ _id: { $in: validStudentIds }, school })
@@ -1226,9 +1199,7 @@ module.exports = {
           classId && mongoose.Types.ObjectId.isValid(classId)
             ? Class.findOne({ _id: classId, school }).select("_id class_text class_num").lean()
             : Promise.resolve(null),
-          TransportRoute.find({ school }).select("_id fare").lean(),
-          TransportResource.find({ school, resource: { $in: ["assign-student", "stoppage"] } }).lean(),
-          HostelResource.find({ school, resource: { $in: ["assign-fee", "rooms"] } }).lean(),
+          buildSchoolTransportHostelLookup(school),
         ]);
 
       const foundAdmissionIds = new Set(admissionStudents.map((s) => String(s._id)));
@@ -1256,37 +1227,6 @@ module.exports = {
         return res.status(404).json({ success: false, message: "No active fee groups found" });
       }
 
-      const routeFareById = new Map(transportRoutes.map((r) => [String(r._id), Number(r.fare) || 0]));
-      const stoppageFareByName = new Map();
-      const assignedTransportByStudent = new Map();
-      transportResources.forEach((tr) => {
-        const d = tr.data || {};
-        if (tr.resource === "stoppage") {
-          const k = String(d.stoppageName || d.name || d.stopName || "").trim().toLowerCase();
-          const fee = Number(d.fare ?? d.fee ?? d.amount ?? d.monthlyFee ?? 0) || 0;
-          if (k && fee > 0) stoppageFareByName.set(k, fee);
-        } else if (tr.resource === "assign-student") {
-          const sid = String(d.studentId || d.student || "").trim();
-          const fee = Number(d.fare ?? d.fee ?? d.amount ?? d.transportFee ?? d.monthlyFee ?? 0) || 0;
-          if (sid) assignedTransportByStudent.set(sid, fee);
-        }
-      });
-
-      const roomFeeByNumber = new Map();
-      const assignedHostelByStudent = new Map();
-      hostelResources.forEach((hr) => {
-        const d = hr.data || {};
-        if (hr.resource === "rooms") {
-          const k = String(d.roomNumber || d.roomNo || d.name || "").trim().toLowerCase();
-          const fee = Number(d.costPerBed ?? d.fee ?? d.amount ?? d.monthlyFee ?? 0) || 0;
-          if (k && fee > 0) roomFeeByNumber.set(k, fee);
-        } else if (hr.resource === "assign-fee") {
-          const sid = String(d.studentId || d.student || "").trim();
-          const fee = Number(d.fee ?? d.amount ?? d.hostelFee ?? d.monthlyFee ?? d.totalAmount ?? 0) || 0;
-          if (sid) assignedHostelByStudent.set(sid, fee);
-        }
-      });
-
       let assignedDues = 0;
       let skippedDuplicates = 0;
       let rebatesApplied = 0;
@@ -1300,21 +1240,7 @@ module.exports = {
         const sid = String(student._id);
         const fullName = `${student.firstName || ""} ${student.lastName || ""}`.trim();
         const studentClassName = classDoc?.class_text || groups[0]?.className || "";
-
-        let studentTransport = assignedTransportByStudent.get(sid) || 0;
-        if (!studentTransport && student.transportEnabled) {
-          const stopKey = String(student.pickupPoint || "").trim().toLowerCase();
-          studentTransport =
-            (stopKey && stoppageFareByName.get(stopKey)) ||
-            (student.route && routeFareById.get(String(student.route))) ||
-            0;
-        }
-
-        let studentHostel = assignedHostelByStudent.get(sid) || 0;
-        if (!studentHostel && student.hostelEnabled) {
-          const roomKey = String(student.roomNumber || "").trim().toLowerCase();
-          studentHostel = (roomKey && roomFeeByNumber.get(roomKey)) || 0;
-        }
+        const th = resolveStudentTransportHostel(student, transportHostelLookup);
 
         // Load or prepare canonical FeeGroupAssignment document for this student + session
         let assignmentDoc = await FeeGroupAssignment.findOne({
@@ -1335,25 +1261,20 @@ module.exports = {
           const alreadyDue = await FeeCollection.findOne({
             school,
             student: student._id,
-            note: new RegExp(escapeRegex(tag)),
+            note: groupIdNoteRegex(gid),
           })
             .select("_id")
             .lean();
 
-          // Calculate extra Transport/Hostel if enabled and not already part of group items
-          const hasTransportInGroup = (group.items || []).some((i) => /transport|bus/i.test(i.feeType));
-          const hasHostelInGroup = (group.items || []).some((i) => /hostel|boarding/i.test(i.feeType));
-          const effectiveItems = [...(group.items || [])];
-          if (includeTransportHostel && studentTransport > 0 && !hasTransportInGroup) {
-            effectiveItems.push({ feeType: "Transport", amount: studentTransport });
-          }
-          if (includeTransportHostel && studentHostel > 0 && !hasHostelInGroup) {
-            effectiveItems.push({ feeType: "Hostel", amount: studentHostel });
-          }
+          const effective = buildEffectiveGroupItems(group.items, th, {
+            includeTransport: includeTransportHostel,
+            includeHostel: includeTransportHostel,
+          });
 
-          const grossAmount = Number(effectiveItems.reduce((s, i) => s + (Number(i.amount) || 0), 0).toFixed(2));
-          const discount = computeRebateForStudent(student, effectiveItems, activeRebates);
+          const grossAmount = effective.totalAmount;
+          const discount = computeRebateForStudent(student, effective.items, activeRebates);
           const netBalance = Math.max(0, Number((grossAmount - discount).toFixed(2)));
+          const noAutoFlag = includeTransportHostel ? "" : " [NO_AUTO_TH]";
 
           if (alreadyDue) {
             skippedDuplicates += 1;
@@ -1363,7 +1284,7 @@ module.exports = {
               school,
               student: student._id,
               feeGroup: group.name,
-              feeCode: `${group.feeTerm} (${effectiveItems.map((i) => i.feeType).join(", ")})`,
+              feeCode: `${group.feeTerm} (${effective.items.map((i) => i.feeType).join(", ")})`,
               dueDate: group.dueDate || new Date(),
               amount: grossAmount,
               paidAmount: 0,
@@ -1371,7 +1292,8 @@ module.exports = {
               fineAmount: 0,
               balance: netBalance,
               status: netBalance <= 0 ? "Paid" : "Pending",
-              note: `${tag} Session: ${cleanSession} | Class: ${studentClassName} | Term: ${group.feeTerm}`,
+              items: effective.items,
+              note: `${tag} Session: ${cleanSession} | Class: ${studentClassName} | Term: ${group.feeTerm}${noAutoFlag}`,
               collectedBy: req.user?.id || school,
             });
             assignedDues += 1;
