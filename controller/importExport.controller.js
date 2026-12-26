@@ -6,9 +6,68 @@ const resources = new Set(["student-data", "student-biometric"]);
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school || null;
 
+const isValidUtcDate = (year, month, day) => {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return d;
+};
+
 const parseDateSafe = (val) => {
-  if (!val) return undefined;
-  const d = new Date(val);
+  if (val === null || val === undefined || val === "" || val === 0 || val === "0") {
+    return undefined;
+  }
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? undefined : val;
+  }
+
+  const isNumber = typeof val === "number";
+  const str = isNumber ? String(val) : String(val).trim();
+  if (!str || str === "0") return undefined;
+
+  // Excel serial date numbers (e.g., 46038 -> 2026-01-16) or Unix ms timestamps
+  if (isNumber || /^\d+(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    if (Number.isFinite(num) && num >= 1 && num < 2958466) {
+      const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(num) * 86400000);
+      return Number.isNaN(d.getTime()) ? undefined : d;
+    }
+    if (Number.isFinite(num) && num >= 2958466) {
+      const d = new Date(num);
+      return Number.isNaN(d.getTime()) ? undefined : d;
+    }
+    return undefined;
+  }
+
+  // DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY (with MM/DD/YYYY fallback when second part > 12)
+  const dmy = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmy) {
+    let day = Number(dmy[1]);
+    let month = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    if (month > 12 && day <= 12) {
+      [day, month] = [month, day];
+    }
+    return isValidUtcDate(year, month, day) || undefined;
+  }
+
+  // YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD
+  const ymd = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    return isValidUtcDate(year, month, day) || undefined;
+  }
+
+  const d = new Date(str);
   return Number.isNaN(d.getTime()) ? undefined : d;
 };
 
@@ -17,6 +76,28 @@ const normalizeStatus = (val) => {
   if (s === "dropout") return "DROPOUT";
   if (s === "passout") return "PASSOUT";
   return "CURRENTLY STUDYING";
+};
+
+const normalizeRow = (rawRow) => {
+  const out = {};
+  if (!rawRow || typeof rawRow !== "object") return out;
+  for (const [key, value] of Object.entries(rawRow)) {
+    const trimmedKey = String(key || "").trim();
+    if (!trimmedKey) continue;
+    out[trimmedKey] = value;
+    const snakeKey = trimmedKey.toLowerCase().replace(/[\s-]+/g, "_");
+    if (!Object.prototype.hasOwnProperty.call(out, snakeKey)) {
+      out[snakeKey] = value;
+    }
+  }
+  return out;
+};
+
+const isBlankRow = (rawRow) => {
+  if (!rawRow || typeof rawRow !== "object") return true;
+  return Object.values(rawRow).every(
+    (v) => v === null || v === undefined || String(v).trim() === ""
+  );
 };
 
 module.exports = {
@@ -109,7 +190,8 @@ module.exports = {
       const rowErrors = [];
 
       for (let i = 0; i < rows.length; i += 1) {
-        const r = rows[i] || {};
+        if (isBlankRow(rows[i])) continue;
+        const r = normalizeRow(rows[i]);
         const firstName = String(r.first_name || r.firstName || "").trim();
         const admissionNo = String(r.admission_no || r.admissionNo || "").trim();
         const classText = String(r.student_class || r.class || "").trim();
@@ -150,10 +232,12 @@ module.exports = {
           admissionSession: String(r.admission_session || r.session || "").trim(),
           studentStatus: normalizeStatus(r.student_status),
           admissionNo,
+          apaarId: String(r.apaar_id || r.apaarId || "").trim(),
+          penNumber: String(r.pen_number || r.penNumber || "").trim(),
           registrationNo: String(r.registration_no || "").trim(),
           ledgerFolioNo: String(r.ledger_folio_no || "").trim(),
-          biometricId: String(r.biometeric_id || r.biometric_id || "").trim(),
-          biometricShift: String(r.biometeric_shift || r.biometric_shift || "").trim(),
+          biometricId: String(r.biometric_id || r.biometeric_id || "").trim(),
+          biometricShift: String(r.biometric_shift || r.biometeric_shift || "").trim(),
           rollNumber: String(r.roll_no ?? r.rollNumber ?? "").trim(),
           firstName,
           lastName: String(r.last_name || r.lastName || "").trim(),
@@ -163,12 +247,12 @@ module.exports = {
           studentType: String(r.student_type || "None").trim() || "None",
           gender: String(r.gender || "").trim(),
           nationality: String(r.nationality || "Indian").trim() || "Indian",
-          dateOfBirth: parseDateSafe(r.date_of_birth),
-          admissionDate: parseDateSafe(r.admission_date) || new Date(),
+          dateOfBirth: parseDateSafe(r.date_of_birth ?? r.dateOfBirth),
+          admissionDate: parseDateSafe(r.admission_date ?? r.admissionDate) || new Date(),
           category: String(r.category || "").trim(),
           religion: String(r.religion || "").trim(),
           caste: String(r.caste || "").trim(),
-          disability: String(r.dissability || r.disability || "").trim(),
+          disability: String(r.disability || r.dissability || "").trim(),
           whatsappNumber: String(r.whatsapp_number || "").trim(),
           smsNumber: String(r.sms_number || "").trim(),
           otherNumber: String(r.other_number || "").trim(),
@@ -181,8 +265,12 @@ module.exports = {
           fatherName: String(r.father_name || "").trim(),
           motherName: String(r.mother_name || "").trim(),
           guardianName: String(r.guardian_name || "").trim(),
-          address: String(r.student_current_address || "").trim(),
-          permanentAddress: String(r.student_permanent_address || "").trim(),
+          address: String(r.student_current_address || r.address || "").trim(),
+          permanentAddress: String(r.student_permanent_address || r.permanent_address || "").trim(),
+          city: String(r.city || "").trim(),
+          state: String(r.state || "").trim(),
+          pincode: String(r.pincode || "").trim(),
+          hostelRoomType: String(r.hostel_room_type || r.hostelRoomType || "").trim(),
           additionalInfo: String(r.additional_info || "").trim(),
           healthAllergies: String(r.health_allergies || "").trim(),
           recentMedicalIssues: String(r.recent_medical_issues || "").trim(),
@@ -251,14 +339,15 @@ module.exports = {
       const rowErrors = [];
 
       for (let i = 0; i < rows.length; i += 1) {
-        const r = rows[i] || {};
+        if (isBlankRow(rows[i])) continue;
+        const r = normalizeRow(rows[i]);
         const username = String(r.username || "").trim();
-        const biometricId = String(r.biometeric_id || r.biometric_id || "").trim();
-        const biometricShift = String(r.biometeric_shift || r.biometric_shift || "").trim();
+        const biometricId = String(r.biometric_id || r.biometeric_id || "").trim();
+        const biometricShift = String(r.biometric_shift || r.biometeric_shift || "").trim();
 
         if (!username || !biometricId) {
           skippedCount += 1;
-          rowErrors.push(`Row ${i + 2}: username and biometeric_id are required`);
+          rowErrors.push(`Row ${i + 2}: username and biometric_id are required`);
           continue;
         }
 
