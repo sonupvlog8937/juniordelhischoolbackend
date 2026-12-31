@@ -12,6 +12,7 @@ const {
 } = require("../model/exam/exam.models");
 const Class = require("../model/class.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const Student = require("../model/role/student.model");
 const School = require("../model/role/school.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const { getAcademicSession } = require("../utils/academicSession");
@@ -1069,5 +1070,271 @@ module.exports = {
         message: "Test submitted successfully",
       });
     } catch (error) { handleError(res, error, "Unable to submit test"); }
+  },
+
+  // GET /exam/my-tests — dynamic student/parent assigned tests & online assessments
+  myTests: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      if (!school) {
+        return res.status(401).json({ success: false, message: "School context missing" });
+      }
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const isParent = roleUpper === "PARENT";
+
+      const candidateIds = new Set();
+      [
+        req.user?.studentId,
+        req.user?.id,
+        req.user?._id,
+        ...(Array.isArray(req.rbac?.scope?.studentIds) ? req.rbac.scope.studentIds : []),
+      ].forEach((val) => {
+        if (isObjectId(val)) candidateIds.add(String(val));
+      });
+      const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+      const userAdmissionNo = str(req.user?.admissionNo);
+      const userEmail = str(req.user?.email).toLowerCase();
+      const escapedEmail = userEmail ? userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+
+      const admissionOr = [];
+      if (isParent && isObjectId(req.user?.id)) admissionOr.push({ parentUser: req.user.id });
+      if (!isParent && isObjectId(req.user?.id)) admissionOr.push({ studentUser: req.user.id });
+      if (oidList.length > 0) admissionOr.push({ _id: { $in: oidList } });
+      if (userAdmissionNo) admissionOr.push({ admissionNo: userAdmissionNo });
+      if (escapedEmail) admissionOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const studentOr = [];
+      if (!isParent && oidList.length > 0) studentOr.push({ _id: { $in: oidList } });
+      if (!isParent && escapedEmail) studentOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const [initialAdmission, studentDoc] = await Promise.all([
+        admissionOr.length > 0
+          ? StudentAdmission.findOne({ school, $or: admissionOr })
+              .populate("class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+        studentOr.length > 0
+          ? Student.findOne({ school, $or: studentOr })
+              .populate("student_class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+      ]);
+
+      let admissionDoc = initialAdmission;
+      if (!admissionDoc && studentDoc) {
+        const fallbackOr = [];
+        if (studentDoc.email) {
+          const esc = str(studentDoc.email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          fallbackOr.push({ email: new RegExp(`^${esc}$`, "i") });
+        }
+        if (studentDoc.roll_number) {
+          fallbackOr.push({ rollNumber: str(studentDoc.roll_number) });
+        }
+        if (fallbackOr.length > 0) {
+          admissionDoc = await StudentAdmission.findOne({ school, $or: fallbackOr })
+            .populate("class", "class_text class_num")
+            .lean();
+        }
+      }
+
+      const idStrings = new Set();
+      if (admissionDoc?._id) idStrings.add(String(admissionDoc._id));
+      if (studentDoc?._id) idStrings.add(String(studentDoc._id));
+      if (admissionDoc?.studentUser && isObjectId(admissionDoc.studentUser)) {
+        idStrings.add(String(admissionDoc.studentUser));
+      }
+      if (!isParent && isObjectId(req.user?.id)) idStrings.add(String(req.user.id));
+
+      const studentObjectIds = [...idStrings]
+        .filter((id) => isObjectId(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+      const admissionNos = Array.from(new Set([
+        str(admissionDoc?.admissionNo),
+        userAdmissionNo,
+      ].filter(Boolean)));
+      const studentName = admissionDoc
+        ? [admissionDoc.firstName, admissionDoc.lastName].filter(Boolean).join(" ").trim()
+        : str(studentDoc?.name || req.user?.name || req.user?.owner_name || "Student");
+      const classId = admissionDoc?.class?._id || admissionDoc?.class || studentDoc?.student_class?._id || studentDoc?.student_class || null;
+      const className = str(admissionDoc?.class?.class_text || studentDoc?.student_class?.class_text);
+      const section = str(admissionDoc?.section);
+      const rollNumber = str(admissionDoc?.rollNumber || studentDoc?.roll_number);
+
+      const assigneeMatches = (assignee) => {
+        if (!assignee) return false;
+        if (assignee.studentId && idStrings.has(String(assignee.studentId))) return true;
+        const aAdm = str(assignee.admissionNo).toLowerCase();
+        if (aAdm && admissionNos.some((no) => no.toLowerCase() === aAdm)) return true;
+        if (studentName && str(assignee.studentName).toLowerCase() === studentName.toLowerCase()) {
+          if (!assignee.rollNumber || !rollNumber || str(assignee.rollNumber) === rollNumber) return true;
+        }
+        return false;
+      };
+
+      const queryOr = [];
+      if (studentObjectIds.length > 0) queryOr.push({ "assignees.studentId": { $in: studentObjectIds } });
+      if (admissionNos.length > 0) queryOr.push({ "assignees.admissionNo": { $in: admissionNos } });
+      if (queryOr.length === 0 && studentName) {
+        queryOr.push({
+          "assignees.studentName": new RegExp(`^${studentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        });
+      }
+
+      const [rawAssignments, rawOnlineExams] = await Promise.all([
+        queryOr.length > 0
+          ? TestAssignment.find({
+              school,
+              status: { $nin: ["Draft", "Inactive"] },
+              $or: queryOr,
+            })
+              .sort({ dueAt: 1, date: -1, createdAt: -1 })
+              .lean()
+          : Promise.resolve([]),
+        OnlineExam.find({
+          school,
+          status: { $ne: "Inactive" },
+        })
+          .sort({ date: -1, createdAt: -1 })
+          .limit(100)
+          .lean(),
+      ]);
+
+      const now = Date.now();
+      const linkedOnlineIds = new Set();
+
+      const tests = rawAssignments
+        .map((doc) => {
+          const mine = (doc.assignees || []).find(assigneeMatches);
+          if (!mine) return null;
+          if (doc.onlineExamId) linkedOnlineIds.add(String(doc.onlineExamId));
+
+          const startMs = doc.startAt ? new Date(doc.startAt).getTime() : null;
+          const dueMs = doc.dueAt ? new Date(doc.dueAt).getTime() : null;
+          const notStartedYet = Boolean(startMs && now < startMs);
+          const pastDue = Boolean(dueMs && now > dueMs);
+          const closed = ["Closed", "Completed", "Inactive", "Draft"].includes(doc.status);
+          const maxAttempts = doc.allowMultipleAttempts ? (doc.maxAttempts || 1) : 1;
+          const attemptsUsed = Number(mine.attempts || 0);
+
+          let tabStatus = "Pending";
+          if (mine.status === "Completed") tabStatus = "Completed";
+          else if (mine.status === "In Progress") tabStatus = "In Progress";
+          else tabStatus = "Pending";
+
+          const isExpired = tabStatus !== "Completed" && (mine.status === "Expired" || pastDue || closed);
+          const canAttempt =
+            !isParent &&
+            !notStartedYet &&
+            !isExpired &&
+            mine.status !== "Absent" &&
+            (tabStatus !== "Completed" || attemptsUsed < maxAttempts) &&
+            (doc.sourceType === "External" ? Boolean(doc.externalLink) : Boolean(mine.accessToken));
+
+          const showRes = doc.showResultImmediately !== false;
+          const maxScore = Number(mine.maxScore || doc.totalMarks || 0);
+
+          return {
+            id: String(doc._id),
+            title: str(doc.title),
+            testCode: str(doc.testCode),
+            sourceType: doc.sourceType || "External",
+            subject: str(doc.subject),
+            term: str(doc.term),
+            examType: str(doc.examType),
+            session: str(doc.session),
+            className: str(doc.className || className),
+            section: str(doc.section || section),
+            instructions: str(doc.instructions),
+            date: doc.date || null,
+            startAt: doc.startAt || null,
+            dueAt: doc.dueAt || null,
+            durationMinutes: Number(doc.durationMinutes) || 30,
+            questionsCount: Number(doc.questionsCount) || (doc.questionIds?.length || 0),
+            totalMarks: Number(doc.totalMarks) || maxScore,
+            passingMarks: Number(doc.passingMarks) || 0,
+            testStatus: doc.status || "Active",
+            assigneeStatus: mine.status || "Assigned",
+            tabStatus,
+            isExpired,
+            notStartedYet,
+            canAttempt,
+            accessToken: mine.accessToken || "",
+            takeTestPath: mine.accessToken ? `/take-test/${mine.accessToken}` : "",
+            externalLink: str(doc.externalLink),
+            attempts: attemptsUsed,
+            maxAttempts,
+            startedAt: mine.startedAt || null,
+            submittedAt: mine.submittedAt || null,
+            timeSpentSeconds: Number(mine.timeSpentSeconds || 0),
+            showResultImmediately: showRes,
+            score: showRes && mine.score !== null && mine.score !== undefined ? Number(mine.score) : null,
+            maxScore,
+            percentage: showRes && mine.percentage !== null && mine.percentage !== undefined ? Number(mine.percentage) : null,
+            passed: showRes && typeof mine.passed === "boolean" ? mine.passed : null,
+            remark: str(mine.remark),
+          };
+        })
+        .filter(Boolean);
+
+      const matchesStudentClass = (exam) => {
+        const examCls = str(exam.className).toLowerCase();
+        const examSec = str(exam.section).toLowerCase();
+        const clsOk = !examCls || !className || examCls === className.toLowerCase() || (classId && examCls === String(classId).toLowerCase());
+        const secOk = !examSec || !section || examSec === section.toLowerCase();
+        return clsOk && secOk;
+      };
+
+      const onlineExams = rawOnlineExams
+        .filter((ex) => !linkedOnlineIds.has(String(ex._id)) && matchesStudentClass(ex))
+        .map((ex) => ({
+          id: String(ex._id),
+          title: str(ex.title),
+          examType: str(ex.examType),
+          subject: str(ex.subject),
+          className: str(ex.className),
+          section: str(ex.section),
+          session: str(ex.session),
+          date: ex.date || null,
+          duration: Number(ex.duration) || 0,
+          totalMarks: Number(ex.totalMarks) || 0,
+          link: str(ex.link),
+          fileUrl: str(ex.fileUrl || ex.image),
+        }));
+
+      const completedTests = tests.filter((t) => t.tabStatus === "Completed");
+      const scoredTests = completedTests.filter((t) => t.percentage !== null && t.percentage !== undefined);
+      const avgPercentage = scoredTests.length > 0
+        ? round1(scoredTests.reduce((sum, t) => sum + Number(t.percentage || 0), 0) / scoredTests.length)
+        : 0;
+      const passedCount = scoredTests.filter((t) => t.passed === true).length;
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            id: String(admissionDoc?._id || studentDoc?._id || ""),
+            name: studentName,
+            admissionNo: str(admissionDoc?.admissionNo),
+            rollNumber,
+            className,
+            section,
+            photo: admissionDoc?.photo || admissionDoc?.studentImage || studentDoc?.student_image || "",
+          },
+          summary: {
+            all: tests.length,
+            pending: tests.filter((t) => t.tabStatus === "Pending").length,
+            inProgress: tests.filter((t) => t.tabStatus === "In Progress").length,
+            completed: completedTests.length,
+            onlineAssessments: onlineExams.length,
+            avgPercentage,
+            passedCount,
+          },
+          tests,
+          onlineExams,
+        },
+      });
+    } catch (error) {
+      return handleError(res, error, "Unable to load your tests");
+    }
   },
 };

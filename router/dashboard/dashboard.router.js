@@ -7,6 +7,7 @@ const {
   getTodayBirthdays,
   getUpcomingExams,
   getStaffDashboard,
+  getStaffOverview,
   getStudentDashboard,
   getStaffAttendance,
   getUpcomingEvents,
@@ -83,6 +84,12 @@ router.get(
   "/staff-dashboard",
   authMiddleware(["SCHOOL", "VICEADMIN", "VICE_ADMIN", "TEACHER", "ACCOUNTANT", "LIBRARIAN", "RECEPTIONIST", "STUDENT", "PARENT"]),
   getStaffDashboard
+);
+
+router.get(
+  "/staff-overview",
+  authMiddleware(["SCHOOL", "VICEADMIN", "VICE_ADMIN", "TEACHER", "ACCOUNTANT", "LIBRARIAN", "RECEPTIONIST", "STUDENT", "PARENT"]),
+  getStaffOverview
 );
 
 router.get(

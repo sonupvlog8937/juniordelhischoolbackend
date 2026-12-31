@@ -5,6 +5,7 @@ const controller = require("../controller/studentBank.controller");
 const router = express.Router();
 const roles = ["SCHOOL", "VICEADMIN", "VICE_ADMIN", "ACCOUNTANT", "RECEPTIONIST", "STUDENT", "PARENT"];
 
+router.get("/my-wallet", authMiddleware(roles), controller.myWallet);
 router.get("/students/search", authMiddleware(roles), controller.searchStudents);
 router.post("/wallets/credit", authMiddleware(roles), controller.creditWallet);
 router.patch("/wallets/:id/status", authMiddleware(roles), controller.updateWalletStatus);

@@ -360,16 +360,25 @@ module.exports = {
     try {
       let { studentId, from_date, to_date, reason, leave_type } = req.body || {};
       let ownAdmission = null;
+      let ownStudentDoc = null;
       const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
       if (roleUpper === "STUDENT" || roleUpper === "PARENT") {
         ownAdmission = await StudentAdmission.findOne({
           school: sid(req),
           ...(roleUpper === "PARENT" ? { parentUser: req.user.id } : { studentUser: req.user.id }),
         }).lean();
-        if (!ownAdmission) {
-          return res.status(403).json({ success: false, message: "Student admission record is not linked to this account." });
+        if (!ownAdmission && roleUpper !== "PARENT") {
+          ownStudentDoc = await Student.findById(req.user.id).select("_id name email roll_number").lean().catch(() => null);
+          if (ownStudentDoc) {
+            const fallbackOr = [];
+            if (ownStudentDoc.email) fallbackOr.push({ email: ownStudentDoc.email });
+            if (ownStudentDoc.roll_number) fallbackOr.push({ rollNumber: ownStudentDoc.roll_number });
+            if (fallbackOr.length > 0) {
+              ownAdmission = await StudentAdmission.findOne({ school: sid(req), $or: fallbackOr }).lean().catch(() => null);
+            }
+          }
         }
-        studentId = ownAdmission._id;
+        studentId = ownAdmission?._id || ownStudentDoc?._id || req.user.id;
       }
       if (!studentId || !from_date || !to_date || !String(reason || "").trim()) {
         return res.status(400).json({
@@ -387,20 +396,25 @@ module.exports = {
         return res.status(400).json({ success: false, message: "To Date must be on or after From Date" });
       }
 
-      const admission = ownAdmission || await StudentAdmission.findOne({
-          school: sid(req),
-          $or: [{ _id: studentId }, { studentUser: studentId }],
-        }).lean();
+      const isSelf = roleUpper === "STUDENT" || roleUpper === "PARENT";
+      const admission = ownAdmission || (isSelf
+        ? null
+        : await StudentAdmission.findOne({
+            school: sid(req),
+            $or: [{ _id: studentId }, { studentUser: studentId }],
+          }).lean());
 
-      if (!admission) {
+      if (!admission && !isSelf) {
         return res.status(404).json({ success: false, message: "Selected student not found" });
       }
 
       const days = Math.max(1, Math.ceil((toDate - fromDate) / (1000 * 60 * 60 * 24)) + 1);
+      const applicantId = admission?.studentUser || admission?._id || ownStudentDoc?._id || req.user.id;
+      const displayName = admission ? fullName(admission) : ownStudentDoc?.name || req.user?.name || "Student";
       const leave = await Leave.create({
         school: sid(req),
         applicant_type: "Student",
-        applicant: admission.studentUser || admission._id,
+        applicant: applicantId,
         leave_type: leave_type || "General",
         from_date: fromDate,
         to_date: toDate,
@@ -411,11 +425,54 @@ module.exports = {
 
       res.status(201).json({
         success: true,
-        message: `Leave applied for ${fullName(admission)} (${days} day${days > 1 ? "s" : ""})`,
+        message: `Leave applied for ${displayName} (${days} day${days > 1 ? "s" : ""})`,
         data: leave,
       });
     } catch (e) {
       res.status(500).json({ success: false, message: "Unable to submit student leave", error: e.message });
+    }
+  },
+
+  cancelStudentLeave: async (req, res) => {
+    try {
+      const leaveId = req.params.id;
+      if (!mongoose.Types.ObjectId.isValid(leaveId)) {
+        return res.status(400).json({ success: false, message: "Invalid leave application id." });
+      }
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const filter = { _id: leaveId, school: sid(req), applicant_type: "Student" };
+
+      if (roleUpper === "STUDENT" || roleUpper === "PARENT") {
+        let admission = await StudentAdmission.findOne({
+          school: sid(req),
+          ...(roleUpper === "PARENT" ? { parentUser: req.user.id } : { studentUser: req.user.id }),
+        }).select("_id studentUser").lean().catch(() => null);
+        if (!admission && roleUpper !== "PARENT") {
+          const stuDoc = await Student.findById(req.user.id).select("email roll_number").lean().catch(() => null);
+          if (stuDoc) {
+            const fallbackOr = [];
+            if (stuDoc.email) fallbackOr.push({ email: stuDoc.email });
+            if (stuDoc.roll_number) fallbackOr.push({ rollNumber: stuDoc.roll_number });
+            if (fallbackOr.length > 0) {
+              admission = await StudentAdmission.findOne({ school: sid(req), $or: fallbackOr }).select("_id studentUser").lean().catch(() => null);
+            }
+          }
+        }
+        const applicantIds = [...new Set([req.user.id, admission?._id, admission?.studentUser].filter(Boolean).map(String))];
+        filter.applicant = { $in: applicantIds };
+      }
+
+      const leave = await Leave.findOne(filter);
+      if (!leave) {
+        return res.status(404).json({ success: false, message: "Leave application not found." });
+      }
+      if (String(leave.status || "Pending") !== "Pending") {
+        return res.status(400).json({ success: false, message: "Only pending leave applications can be cancelled." });
+      }
+      await leave.deleteOne();
+      return res.json({ success: true, data: { _id: leave._id }, message: "Leave application cancelled." });
+    } catch (e) {
+      return res.status(500).json({ success: false, message: "Unable to cancel leave application", error: e.message });
     }
   },
 
@@ -428,14 +485,22 @@ module.exports = {
       const filter = { school: sid(req), applicant_type: "Student" };
       const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
       if (roleUpper === "STUDENT" || roleUpper === "PARENT") {
-        const admission = await StudentAdmission.findOne({
+        let admission = await StudentAdmission.findOne({
           school: sid(req),
           ...(roleUpper === "PARENT" ? { parentUser: req.user.id } : { studentUser: req.user.id }),
-        }).select("_id studentUser").lean();
-        if (!admission) {
-          return res.status(403).json({ success: false, message: "Student admission record is not linked to this account." });
+        }).select("_id studentUser").lean().catch(() => null);
+        if (!admission && roleUpper !== "PARENT") {
+          const stuDoc = await Student.findById(req.user.id).select("email roll_number").lean().catch(() => null);
+          if (stuDoc) {
+            const fallbackOr = [];
+            if (stuDoc.email) fallbackOr.push({ email: stuDoc.email });
+            if (stuDoc.roll_number) fallbackOr.push({ rollNumber: stuDoc.roll_number });
+            if (fallbackOr.length > 0) {
+              admission = await StudentAdmission.findOne({ school: sid(req), $or: fallbackOr }).select("_id studentUser").lean().catch(() => null);
+            }
+          }
         }
-        filter.applicant = { $in: [req.user.id, admission._id, admission.studentUser].filter(Boolean) };
+        filter.applicant = { $in: [...new Set([req.user.id, admission?._id, admission?.studentUser].filter(Boolean).map(String))] };
       }
       if (status) filter.status = status;
       if (fromDate) {

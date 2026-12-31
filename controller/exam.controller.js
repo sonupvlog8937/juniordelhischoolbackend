@@ -2,7 +2,7 @@ const {
   ExamTerm, ExamCommonType, ExamType, ExamGradingSystem, ExamSystem,
   CoScholasticGrade, CoScholasticArea, ExamSchedule, OnlineExam, HallTicket,
   MarksMultiSubject, SubjectRemarksAll, SubjectRemarks, ExamMarks,
-  CoScholasticMarks, MarksReport, ReportCard, PromoteStructure,
+  CoScholasticMarks, ApproachesToLearning, MarksReport, ReportCard, PromoteStructure,
   TestAssignment, BulkAttendanceUpdate, SystemConfig, ExamQuestion,
   ReportCardConfig, ReportCardGeneration, ExamWorkingDays,
 } = require("../model/exam/exam.models");
@@ -10,6 +10,8 @@ const mongoose = require("mongoose");
 const Class = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const School = require("../model/role/school.model");
+const Student = require("../model/role/student.model");
 const FeeAssignment = require("../model/feeCollections/feeAssignment.model");
 const FeeType = require("../model/feeCollections/feeType.model");
 const Subject = require("../model/subject.model");
@@ -37,6 +39,7 @@ const MODELS = {
   "subject-remarks": SubjectRemarks,
   marks: ExamMarks,
   "co-scholastic-marks": CoScholasticMarks,
+  "approaches-to-learning": ApproachesToLearning,
   "marks-report": MarksReport,
   "report-card": ReportCard,
   "promote-structure": PromoteStructure,
@@ -818,6 +821,44 @@ const exportedFunctions = {
     } catch (error) { handleError(res, error, "Unable to save co-scholastic marks"); }
   },
 
+  bulkApproachesToLearning: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      const { className = "", section = "", term = "", examType = "", session = "", skillCategory = "", rows = [] } = req.body || {};
+      if (!skillCategory || !Array.isArray(rows) || !rows.length) {
+        return res.status(400).json({ success: false, message: "skillCategory and rows are required" });
+      }
+      const rowSession = session || getAcademicSession();
+      let saved = 0;
+      for (const row of rows) {
+        const level = String(row.level || "").trim();
+        const remark = String(row.remark || "").trim();
+        if (!level && !remark) continue;
+        await ApproachesToLearning.findOneAndUpdate(
+          { school, studentId: row.studentId || null, term, skillCategory, session: rowSession },
+          {
+            $set: {
+              studentName: String(row.studentName || "").trim(),
+              admissionNo: String(row.admissionNo || ""),
+              rollNumber: String(row.rollNumber || ""),
+              className,
+              section,
+              examType,
+              skillCluster: String(row.skillCluster || "").trim(),
+              level,
+              remark,
+            },
+          },
+          { upsert: true, new: true }
+        );
+        saved += 1;
+      }
+      res.json({ success: true, data: { saved }, message: `Saved ${saved} IB ATL assessment(s)` });
+    } catch (error) {
+      handleError(res, error, "Unable to save Approaches to Learning (IB) assessments");
+    }
+  },
+
   // Import remarks from parsed Excel rows or All-Subjects grid -> SubjectRemarksAll + sync into SubjectRemarks
   importRemarks: async (req, res) => {
     try {
@@ -1486,6 +1527,857 @@ const exportedFunctions = {
       if (!record) return res.status(404).json({ success: false, message: "Exam record not found" });
       res.json({ success: true, data: record._id });
     } catch (error) { handleError(res, error, "Unable to remove exam record"); }
+  },
+
+  myResults: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      if (!school) {
+        return res.status(401).json({ success: false, message: "School context missing" });
+      }
+      const reqSession = String(req.query?.session || "").trim();
+      const reqTerm = String(req.query?.term || "").trim();
+      const currentSession = getAcademicSession();
+
+      // Resolve logged-in student securely
+      const candidateIds = new Set();
+      [
+        req.user?.studentId,
+        req.user?.id,
+        req.user?._id,
+        ...(Array.isArray(req.rbac?.scope?.studentIds) ? req.rbac.scope.studentIds : []),
+      ].forEach((val) => {
+        if (val && mongoose.Types.ObjectId.isValid(String(val))) {
+          candidateIds.add(String(val));
+        }
+      });
+
+      const userAdmissionNo = String(req.user?.admissionNo || "").trim();
+      const userEmail = String(req.user?.email || "").trim().toLowerCase();
+
+      let admissionDoc = null;
+      let studentDoc = null;
+
+      if (candidateIds.size > 0) {
+        const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+        admissionDoc = await StudentAdmission.findOne({ school, _id: { $in: oidList } })
+          .populate("class", "class_text class_num")
+          .lean();
+      }
+      if (!admissionDoc && userAdmissionNo) {
+        admissionDoc = await StudentAdmission.findOne({ school, admissionNo: userAdmissionNo })
+          .populate("class", "class_text class_num")
+          .lean();
+      }
+      if (!admissionDoc && userEmail) {
+        admissionDoc = await StudentAdmission.findOne({
+          school,
+          email: new RegExp(`^${userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        })
+          .populate("class", "class_text class_num")
+          .lean();
+      }
+
+      if (candidateIds.size > 0) {
+        const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+        studentDoc = await Student.findOne({ school, _id: { $in: oidList } })
+          .populate("student_class", "class_text class_num")
+          .lean();
+      }
+      if (!studentDoc && userEmail) {
+        studentDoc = await Student.findOne({
+          school,
+          email: new RegExp(`^${userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        })
+          .populate("student_class", "class_text class_num")
+          .lean();
+      }
+
+      if (!admissionDoc && studentDoc) {
+        const fallbackOr = [];
+        if (studentDoc.email) {
+          fallbackOr.push({ email: new RegExp(`^${String(studentDoc.email).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+        }
+        if (studentDoc.roll_number) {
+          fallbackOr.push({ rollNumber: String(studentDoc.roll_number).trim() });
+        }
+        if (fallbackOr.length > 0) {
+          admissionDoc = await StudentAdmission.findOne({ school, $or: fallbackOr })
+            .populate("class", "class_text class_num")
+            .lean();
+        }
+      }
+
+      const idStrings = new Set();
+      if (admissionDoc?._id) idStrings.add(String(admissionDoc._id));
+      if (studentDoc?._id) idStrings.add(String(studentDoc._id));
+      const objectIds = [...idStrings]
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+
+      const admissionNos = Array.from(new Set([
+        admissionDoc?.admissionNo,
+        userAdmissionNo,
+      ].map((v) => String(v || "").trim()).filter(Boolean)));
+
+      const studentName = admissionDoc
+        ? [admissionDoc.firstName, admissionDoc.lastName].filter(Boolean).join(" ").trim()
+        : String(studentDoc?.name || req.user?.name || req.user?.owner_name || "").trim();
+      const className = String(
+        admissionDoc?.class?.class_text ||
+        studentDoc?.student_class?.class_text ||
+        ""
+      ).trim();
+      const section = String(admissionDoc?.section || "").trim();
+      const rollNumber = String(admissionDoc?.rollNumber || studentDoc?.roll_number || "").trim();
+
+      const studentOr = [];
+      if (objectIds.length > 0) studentOr.push({ studentId: { $in: objectIds } });
+      if (admissionNos.length > 0) studentOr.push({ admissionNo: { $in: admissionNos } });
+      if (studentOr.length === 0 && studentName) {
+        const nameMatch = {
+          studentName: new RegExp(`^${studentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        };
+        if (className) nameMatch.className = className;
+        studentOr.push(nameMatch);
+      }
+
+      const [schoolDoc, gradingSystems, sessionDocs] = await Promise.all([
+        School.findById(school)
+          .select("school_name address phone email school_image websiteAddress affiliationNo city state pincode principalSignature boardLogo")
+          .lean(),
+        ExamGradingSystem.find({ school, status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).lean(),
+        MasterConfiguration.find({ school, module: "session", active: { $ne: false } })
+          .sort({ createdAt: -1 })
+          .select("name data")
+          .lean(),
+      ]);
+
+      let rawMarks = [];
+      let rawReportCards = [];
+      let rawCoScholastic = [];
+      let rawSubjectRemarks = [];
+      let rawAtl = [];
+
+      if (studentOr.length > 0) {
+        [rawMarks, rawReportCards, rawCoScholastic, rawSubjectRemarks, rawAtl] = await Promise.all([
+          ExamMarks.find({ school, $or: studentOr }).sort({ session: -1, createdAt: -1 }).lean(),
+          ReportCard.find({ school, $or: studentOr }).sort({ session: -1, createdAt: -1 }).lean(),
+          CoScholasticMarks.find({ school, $or: studentOr }).sort({ session: -1, createdAt: -1 }).lean(),
+          SubjectRemarks.find({ school, $or: studentOr }).sort({ session: -1, createdAt: -1 }).lean(),
+          ApproachesToLearning.find({ school, $or: studentOr }).sort({ session: -1, createdAt: -1 }).lean(),
+        ]);
+      }
+
+      const activeGrading = gradingSystems[0] || null;
+      const gradingBands = (activeGrading?.grades || [])
+        .slice()
+        .sort((a, b) => (b.minPercentage ?? b.minMarks ?? 0) - (a.minPercentage ?? a.minMarks ?? 0));
+
+      const computeGrade = (pct) => {
+        const val = Number(pct) || 0;
+        if (gradingBands.length > 0) {
+          const matched = gradingBands.find(
+            (g) => val >= (g.minPercentage ?? g.minMarks ?? 0) && val <= (g.maxPercentage ?? g.maxMarks ?? 100)
+          );
+          if (matched) return { grade: matched.grade || "", gradePoint: Number(matched.gradePoint ?? 0) };
+        }
+        if (val >= 91) return { grade: "A1", gradePoint: 10 };
+        if (val >= 81) return { grade: "A2", gradePoint: 9 };
+        if (val >= 71) return { grade: "B1", gradePoint: 8 };
+        if (val >= 61) return { grade: "B2", gradePoint: 7 };
+        if (val >= 51) return { grade: "C1", gradePoint: 6 };
+        if (val >= 41) return { grade: "C2", gradePoint: 5 };
+        if (val >= 33) return { grade: "D", gradePoint: 4 };
+        return { grade: "E", gradePoint: 0 };
+      };
+
+      const remarkMap = new Map();
+      rawSubjectRemarks.forEach((rm) => {
+        const s = String(rm.session || "").trim().toLowerCase();
+        const t = String(rm.term || "").trim().toLowerCase();
+        const et = String(rm.examType || "").trim().toLowerCase();
+        const sub = String(rm.subject || "").trim().toLowerCase();
+        if (!sub || !rm.remark) return;
+        remarkMap.set(`${s}|${t}|${et}|${sub}`, rm.remark);
+        if (!remarkMap.has(`${s}|${t}||${sub}`)) remarkMap.set(`${s}|${t}||${sub}`, rm.remark);
+        if (!remarkMap.has(`${s}|||${sub}`)) remarkMap.set(`${s}|||${sub}`, rm.remark);
+      });
+
+      const lookupRemark = (sess, term, examType, subject) => {
+        const s = String(sess || "").trim().toLowerCase();
+        const t = String(term || "").trim().toLowerCase();
+        const et = String(examType || "").trim().toLowerCase();
+        const sub = String(subject || "").trim().toLowerCase();
+        return (
+          remarkMap.get(`${s}|${t}|${et}|${sub}`) ||
+          remarkMap.get(`${s}|${t}||${sub}`) ||
+          remarkMap.get(`${s}|||${sub}`) ||
+          ""
+        );
+      };
+
+      const groups = new Map();
+      const ensureGroup = (sess, term, examName, examType, createdAt) => {
+        const sVal = String(sess || currentSession).trim();
+        const tVal = String(term || "").trim();
+        const eVal = String(examName || examType || "Assessment").trim();
+        const key = `${sVal.toLowerCase()}||${tVal.toLowerCase()}||${eVal.toLowerCase()}`;
+        if (!groups.has(key)) {
+          groups.set(key, {
+            key,
+            session: sVal,
+            term: tVal,
+            examName: eVal,
+            examType: String(examType || "").trim(),
+            subjectsMap: new Map(),
+            coScholasticMap: new Map(),
+            atlSkills: [],
+            rank: 0,
+            attendance: 0,
+            classTeacherRemark: "",
+            principalRemark: "",
+            remarks: "",
+            publishedAt: createdAt || null,
+            reportCardId: null,
+          });
+        }
+        const g = groups.get(key);
+        if (!g.examType && examType) g.examType = String(examType).trim();
+        if (createdAt && (!g.publishedAt || new Date(createdAt) > new Date(g.publishedAt))) {
+          g.publishedAt = createdAt;
+        }
+        return g;
+      };
+
+      rawMarks.forEach((m) => {
+        const g = ensureGroup(m.session, m.term, m.examName, m.examType, m.updatedAt || m.createdAt);
+        const subKey = String(m.subject || "").trim().toLowerCase();
+        if (!subKey) return;
+        const maxMarks = Number(m.maxMarks) > 0 ? Number(m.maxMarks) : 100;
+        const obtainedMarks = Number(m.obtainedMarks) || 0;
+        const isAbsent = Boolean(m.isAbsent);
+        const pct = isAbsent ? 0 : Math.round((obtainedMarks / maxMarks) * 10000) / 100;
+        const autoGrade = computeGrade(pct);
+        const grade = String(m.grade || autoGrade.grade).trim();
+        const gradePoint = Number(m.gradePoint || autoGrade.gradePoint || 0);
+        const passMarks = Math.round(maxMarks * 0.33);
+        const remark = String(m.remark || lookupRemark(g.session, g.term, g.examType, m.subject) || "").trim();
+        g.subjectsMap.set(subKey, {
+          subject: String(m.subject || "").trim(),
+          obtainedMarks,
+          maxMarks,
+          passMarks,
+          percentage: pct,
+          grade,
+          gradePoint,
+          isAbsent,
+          status: isAbsent ? "Absent" : pct >= 33 ? "Pass" : "Fail",
+          remark,
+        });
+      });
+
+      rawReportCards.forEach((rc) => {
+        const g = ensureGroup(rc.session, rc.term, rc.examName, rc.examType, rc.updatedAt || rc.createdAt);
+        g.reportCardId = String(rc._id);
+        if (rc.rank > 0) g.rank = Number(rc.rank);
+        if (rc.attendance > 0) g.attendance = Number(rc.attendance);
+        if (rc.classTeacherRemark) g.classTeacherRemark = String(rc.classTeacherRemark).trim();
+        if (rc.principalRemark) g.principalRemark = String(rc.principalRemark).trim();
+        if (rc.remarks) g.remarks = String(rc.remarks).trim();
+
+        (rc.subjects || []).forEach((s) => {
+          const subKey = String(s.subject || "").trim().toLowerCase();
+          if (!subKey) return;
+          const existing = g.subjectsMap.get(subKey);
+          if (existing) {
+            if (!existing.remark && s.remark) existing.remark = String(s.remark).trim();
+            return;
+          }
+          const maxMarks = Number(s.maxMarks) > 0 ? Number(s.maxMarks) : 100;
+          const obtainedMarks = Number(s.obtainedMarks) || 0;
+          const pct = Number(s.percentage ?? (Math.round((obtainedMarks / maxMarks) * 10000) / 100));
+          const autoGrade = computeGrade(pct);
+          g.subjectsMap.set(subKey, {
+            subject: String(s.subject || "").trim(),
+            obtainedMarks,
+            maxMarks,
+            passMarks: Math.round(maxMarks * 0.33),
+            percentage: pct,
+            grade: String(s.grade || autoGrade.grade).trim(),
+            gradePoint: Number(s.gradePoint || autoGrade.gradePoint || 0),
+            isAbsent: false,
+            status: pct >= 33 ? "Pass" : "Fail",
+            remark: String(s.remark || lookupRemark(g.session, g.term, g.examType, s.subject) || "").trim(),
+          });
+        });
+
+        (rc.coScholastic || []).forEach((cs) => {
+          const aKey = String(cs.area || "").trim().toLowerCase();
+          if (!aKey) return;
+          g.coScholasticMap.set(aKey, {
+            area: String(cs.area || "").trim(),
+            grade: String(cs.grade || "").trim(),
+            gradePoint: Number(cs.gradePoint || 0),
+            remark: String(cs.remark || "").trim(),
+          });
+        });
+      });
+
+      const allExams = [...groups.values()].map((g) => {
+        const subjects = [...g.subjectsMap.values()].sort((a, b) => a.subject.localeCompare(b.subject));
+        const totalMax = subjects.reduce((sum, s) => sum + (Number(s.maxMarks) || 0), 0);
+        const totalObtained = subjects.reduce((sum, s) => sum + (s.isAbsent ? 0 : Number(s.obtainedMarks) || 0), 0);
+        const percentage = totalMax > 0 ? Math.round((totalObtained / totalMax) * 10000) / 100 : 0;
+        const autoGrade = computeGrade(percentage);
+        const allAbsent = subjects.length > 0 && subjects.every((s) => s.isAbsent);
+        const anyFail = subjects.some((s) => !s.isAbsent && s.percentage < 33);
+        const result = allAbsent ? "Absent" : anyFail || percentage < 33 ? "Fail" : "Pass";
+
+        // Attach matching CoScholasticMarks
+        rawCoScholastic.forEach((cs) => {
+          const sameSession = !cs.session || String(cs.session).trim().toLowerCase() === g.session.toLowerCase();
+          const sameTerm = !cs.term || !g.term || String(cs.term).trim().toLowerCase() === g.term.toLowerCase();
+          if (sameSession && sameTerm) {
+            const aKey = String(cs.area || "").trim().toLowerCase();
+            if (aKey && !g.coScholasticMap.has(aKey)) {
+              g.coScholasticMap.set(aKey, {
+                area: String(cs.area || "").trim(),
+                grade: String(cs.grade || "").trim(),
+                gradePoint: Number(cs.gradePoint || 0),
+                remark: String(cs.remark || "").trim(),
+              });
+            }
+          }
+        });
+
+        const atlSkills = rawAtl
+          .filter((a) => {
+            const sameSession = !a.session || String(a.session).trim().toLowerCase() === g.session.toLowerCase();
+            const sameTerm = !a.term || !g.term || String(a.term).trim().toLowerCase() === g.term.toLowerCase();
+            return sameSession && sameTerm;
+          })
+          .map((a) => ({
+            skillCategory: String(a.skillCategory || "").trim(),
+            skillCluster: String(a.skillCluster || "").trim(),
+            level: String(a.level || "").trim(),
+            remark: String(a.remark || "").trim(),
+          }));
+
+        return {
+          id: g.key,
+          reportCardId: g.reportCardId,
+          session: g.session,
+          term: g.term,
+          examName: g.examName,
+          examType: g.examType,
+          totalObtained: Math.round(totalObtained * 100) / 100,
+          totalMax: Math.round(totalMax * 100) / 100,
+          percentage,
+          grade: autoGrade.grade,
+          gradePoint: autoGrade.gradePoint,
+          rank: g.rank,
+          attendance: g.attendance,
+          result,
+          classTeacherRemark: g.classTeacherRemark,
+          principalRemark: g.principalRemark,
+          remarks: g.remarks,
+          publishedAt: g.publishedAt,
+          subjects,
+          coScholastic: [...g.coScholasticMap.values()],
+          atlSkills,
+        };
+      }).sort((a, b) => {
+        if (b.session !== a.session) return b.session.localeCompare(a.session);
+        const da = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+        const db = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+        return db - da;
+      });
+
+      const sessionNames = sessionDocs
+        .map((s) => s.name || s.data?.sessionName || s.data?.name)
+        .filter(Boolean);
+      const sessions = Array.from(new Set([
+        currentSession,
+        ...sessionNames,
+        ...allExams.map((e) => e.session),
+      ].map((v) => String(v || "").trim()).filter(Boolean)));
+
+      const exams = allExams.filter((e) => {
+        if (reqSession && reqSession !== "All" && e.session.toLowerCase() !== reqSession.toLowerCase()) return false;
+        if (reqTerm && reqTerm !== "All" && e.term.toLowerCase() !== reqTerm.toLowerCase()) return false;
+        return true;
+      });
+
+      const totalExams = exams.length;
+      const passedExams = exams.filter((e) => e.result === "Pass").length;
+      const failedExams = exams.filter((e) => e.result === "Fail").length;
+      const sumObt = exams.reduce((s, e) => s + e.totalObtained, 0);
+      const sumMax = exams.reduce((s, e) => s + e.totalMax, 0);
+      const overallPercentage = sumMax > 0 ? Math.round((sumObt / sumMax) * 10000) / 100 : 0;
+      const overallGradeObj = computeGrade(overallPercentage);
+      const totalSubjectsEvaluated = exams.reduce((s, e) => s + e.subjects.length, 0);
+      const highestExamPercentage = exams.length > 0 ? Math.max(...exams.map((e) => e.percentage)) : 0;
+
+      let bestSubject = null;
+      exams.forEach((e) => {
+        e.subjects.forEach((sub) => {
+          if (sub.isAbsent) return;
+          if (!bestSubject || sub.percentage > bestSubject.percentage) {
+            bestSubject = {
+              subject: sub.subject,
+              percentage: sub.percentage,
+              grade: sub.grade,
+              examName: e.examName,
+              obtainedMarks: sub.obtainedMarks,
+              maxMarks: sub.maxMarks,
+            };
+          }
+        });
+      });
+
+      const coScholastic = rawCoScholastic.map((cs) => ({
+        session: String(cs.session || currentSession).trim(),
+        term: String(cs.term || "").trim(),
+        area: String(cs.area || "").trim(),
+        grade: String(cs.grade || "").trim(),
+        gradePoint: Number(cs.gradePoint || 0),
+        remark: String(cs.remark || "").trim(),
+      }));
+
+      const atlSkills = rawAtl.map((a) => ({
+        session: String(a.session || currentSession).trim(),
+        term: String(a.term || "").trim(),
+        skillCategory: String(a.skillCategory || "").trim(),
+        skillCluster: String(a.skillCluster || "").trim(),
+        level: String(a.level || "").trim(),
+        remark: String(a.remark || "").trim(),
+      }));
+
+      return res.json({
+        success: true,
+        data: {
+          school: schoolDoc
+            ? {
+                name: schoolDoc.school_name || "",
+                address: schoolDoc.address || "",
+                city: schoolDoc.city || "",
+                state: schoolDoc.state || "",
+                pincode: schoolDoc.pincode || "",
+                phone: schoolDoc.phone || "",
+                email: schoolDoc.email || "",
+                image: schoolDoc.school_image || "",
+                website: schoolDoc.websiteAddress || "",
+                affiliationNo: schoolDoc.affiliationNo || "",
+                principalSignature: schoolDoc.principalSignature || "",
+                boardLogo: schoolDoc.boardLogo || "",
+              }
+            : null,
+          student: {
+            id: String(admissionDoc?._id || studentDoc?._id || ""),
+            name: studentName || "Student",
+            admissionNo: admissionDoc?.admissionNo || "",
+            rollNumber,
+            className,
+            section,
+            fatherName: admissionDoc?.fatherName || studentDoc?.guardian || "",
+            motherName: admissionDoc?.motherName || "",
+            photo: admissionDoc?.photo || admissionDoc?.studentImage || studentDoc?.student_image || "",
+          },
+          currentSession,
+          sessions,
+          summary: {
+            totalExams,
+            passedExams,
+            failedExams,
+            overallPercentage,
+            overallGrade: totalExams > 0 ? overallGradeObj.grade : "-",
+            totalSubjectsEvaluated,
+            highestExamPercentage,
+            bestSubject,
+            coScholasticCount: coScholastic.length,
+          },
+          exams,
+          coScholastic,
+          atlSkills,
+        },
+      });
+    } catch (error) {
+      return handleError(res, error, "Unable to load your exam results");
+    }
+  },
+
+  myExamSchedule: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      if (!school) {
+        return res.status(401).json({ success: false, message: "School context missing" });
+      }
+      const reqSession = String(req.query?.session || "").trim();
+      const currentSession = getAcademicSession();
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const isParent = roleUpper === "PARENT";
+
+      const candidateIds = new Set();
+      [
+        req.user?.studentId,
+        req.user?.id,
+        req.user?._id,
+        ...(Array.isArray(req.rbac?.scope?.studentIds) ? req.rbac.scope.studentIds : []),
+      ].forEach((val) => {
+        if (val && mongoose.Types.ObjectId.isValid(String(val))) candidateIds.add(String(val));
+      });
+      const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+      const userAdmissionNo = String(req.user?.admissionNo || "").trim();
+      const userEmail = String(req.user?.email || "").trim().toLowerCase();
+      const escapedEmail = userEmail ? userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+
+      const admissionOr = [];
+      if (isParent && mongoose.Types.ObjectId.isValid(String(req.user?.id || ""))) {
+        admissionOr.push({ parentUser: req.user.id });
+      }
+      if (!isParent && mongoose.Types.ObjectId.isValid(String(req.user?.id || ""))) {
+        admissionOr.push({ studentUser: req.user.id });
+      }
+      if (oidList.length > 0) admissionOr.push({ _id: { $in: oidList } });
+      if (userAdmissionNo) admissionOr.push({ admissionNo: userAdmissionNo });
+      if (escapedEmail) admissionOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const studentOr = [];
+      if (!isParent && oidList.length > 0) studentOr.push({ _id: { $in: oidList } });
+      if (!isParent && escapedEmail) studentOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const [initialAdmission, studentDoc] = await Promise.all([
+        admissionOr.length > 0
+          ? StudentAdmission.findOne({ school, $or: admissionOr })
+              .populate("class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+        studentOr.length > 0
+          ? Student.findOne({ school, $or: studentOr })
+              .populate("student_class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+      ]);
+
+      let admissionDoc = initialAdmission;
+      if (!admissionDoc && studentDoc) {
+        const fallbackOr = [];
+        if (studentDoc.email) {
+          const esc = String(studentDoc.email).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          fallbackOr.push({ email: new RegExp(`^${esc}$`, "i") });
+        }
+        if (studentDoc.roll_number) {
+          fallbackOr.push({ rollNumber: String(studentDoc.roll_number).trim() });
+        }
+        if (fallbackOr.length > 0) {
+          admissionDoc = await StudentAdmission.findOne({ school, $or: fallbackOr })
+            .populate("class", "class_text class_num")
+            .lean();
+        }
+      }
+
+      const classId = admissionDoc?.class?._id || admissionDoc?.class || studentDoc?.student_class?._id || studentDoc?.student_class || null;
+      const className = String(admissionDoc?.class?.class_text || studentDoc?.student_class?.class_text || "").trim();
+      const section = String(admissionDoc?.section || "").trim();
+      const studentName = admissionDoc
+        ? [admissionDoc.firstName, admissionDoc.lastName].filter(Boolean).join(" ").trim()
+        : String(studentDoc?.name || req.user?.name || req.user?.owner_name || "Student").trim();
+
+      const [schoolDoc, examTypesDocs, examSystemDocs, rawSchedules, sessionDocs] = await Promise.all([
+        School.findById(school)
+          .select("school_name address city state pincode phone email school_image")
+          .lean(),
+        ExamType.find({ school, status: { $ne: "Inactive" } }).sort({ createdAt: 1, name: 1 }).lean(),
+        ExamSystem.find({ school, status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).lean(),
+        ExamSchedule.find({ school, status: { $ne: "Inactive" } }).sort({ startDate: 1, createdAt: 1 }).lean(),
+        MasterConfiguration.find({ school, module: "session", active: { $ne: false } })
+          .sort({ createdAt: -1 })
+          .select("name data")
+          .lean(),
+      ]);
+
+      const classMatches = (docClass = "", docClassId = null) => {
+        const cleanDoc = String(docClass || "").trim().toLowerCase();
+        const studentClassLower = className.toLowerCase();
+        if (!cleanDoc && !docClassId) return true;
+        if (docClassId && classId && String(docClassId) === String(classId)) return true;
+        if (studentClassLower && cleanDoc === studentClassLower) return true;
+        if (classId && cleanDoc === String(classId).toLowerCase()) return true;
+        return false;
+      };
+
+      const sectionMatches = (docSection = "") => {
+        const cleanSec = String(docSection || "").trim().toLowerCase();
+        if (!cleanSec || !section) return true;
+        return cleanSec === section.toLowerCase();
+      };
+
+      const studentSchedules = rawSchedules.filter((sc) => {
+        const okCls = classMatches(sc.className);
+        const okSec = sectionMatches(sc.section);
+        const okSess = !reqSession || reqSession === "All" || !sc.session || String(sc.session).trim().toLowerCase() === reqSession.toLowerCase();
+        return okCls && okSec && okSess;
+      });
+
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+
+      const normalizePaper = (subj, scheduleDoc, idx) => {
+        const dt = subj.date ? new Date(subj.date) : null;
+        let paperStatus = "Scheduled";
+        let daysAway = null;
+        let dayName = "";
+        if (dt && !Number.isNaN(dt.getTime())) {
+          dayName = dt.toLocaleDateString("en-US", { weekday: "long" });
+          const cmp = new Date(dt);
+          cmp.setHours(0, 0, 0, 0);
+          daysAway = Math.round((cmp.getTime() - todayStart.getTime()) / 86400000);
+          if (daysAway < 0) paperStatus = "Completed";
+          else if (daysAway === 0) paperStatus = "Today";
+          else paperStatus = "Upcoming";
+        }
+        return {
+          id: `${scheduleDoc._id}-${idx}`,
+          scheduleId: String(scheduleDoc._id),
+          examName: String(scheduleDoc.examName || "").trim(),
+          examType: String(scheduleDoc.examType || scheduleDoc.examName || "").trim(),
+          session: String(scheduleDoc.session || "").trim(),
+          subjectName: String(subj.subjectName || "Subject").trim(),
+          date: subj.date || null,
+          dayName,
+          startTime: String(subj.startTime || "").trim(),
+          endTime: String(subj.endTime || "").trim(),
+          duration: Number(subj.duration) || 0,
+          maxMarks: Number(subj.maxMarks) || 0,
+          passingMarks: Number(subj.passingMarks) || 0,
+          seating: String(subj.seating || scheduleDoc.seating || "").trim(),
+          tag: String(subj.tag || scheduleDoc.tag || "").trim(),
+          additionalInfo: String(subj.additionalInfo || scheduleDoc.additionalInfo || "").trim(),
+          status: paperStatus,
+          daysAway,
+        };
+      };
+
+      // Build exam type cards list from ExamType, ExamSystem.examTypeAssignments, and ExamSchedule
+      const cardsMap = new Map();
+      const ensureCard = ({ key, title, code = "", description = "", commonType = "", term = "", session = "", maxMarks = 0, duration = 0, order = 999 }) => {
+        const cleanTitle = String(title || "").trim();
+        if (!cleanTitle) return null;
+        const mapKey = String(key || cleanTitle.toLowerCase());
+        if (!cardsMap.has(mapKey)) {
+          cardsMap.set(mapKey, {
+            id: mapKey,
+            title: cleanTitle,
+            code: String(code || "").trim(),
+            description: String(description || "").trim(),
+            commonType: String(commonType || "").trim(),
+            term: String(term || "").trim(),
+            session: String(session || "").trim(),
+            defaultMaxMarks: Number(maxMarks) || 0,
+            defaultDuration: Number(duration) || 0,
+            order,
+            startDate: null,
+            endDate: null,
+            papers: [],
+            schedules: [],
+          });
+        }
+        const card = cardsMap.get(mapKey);
+        if (!card.description && description) card.description = String(description).trim();
+        if (!card.term && term) card.term = String(term).trim();
+        if (!card.session && session) card.session = String(session).trim();
+        if (!card.commonType && commonType) card.commonType = String(commonType).trim();
+        return card;
+      };
+
+      // 1. Seed cards from ExamType master
+      examTypesDocs.forEach((et, idx) => {
+        ensureCard({
+          key: `et-${et._id}`,
+          title: et.name,
+          code: et.code,
+          description: et.description,
+          commonType: et.commonType,
+          maxMarks: et.maxMarks,
+          duration: et.duration,
+          order: idx,
+        });
+      });
+
+      // 2. Enrich / add cards from matching ExamSystem examTypeAssignments
+      examSystemDocs.forEach((sys) => {
+        const assignedClasses = Array.isArray(sys.classAssignments) ? sys.classAssignments : [];
+        const sysMatchesClass =
+          assignedClasses.length > 0
+            ? assignedClasses.some((ca) => ca.enabled !== false && classMatches(ca.className, ca.classId))
+            : classMatches(sys.className, sys.classId);
+        if (!sysMatchesClass) return;
+        const sysSessOk = !reqSession || reqSession === "All" || !sys.session || String(sys.session).trim().toLowerCase() === reqSession.toLowerCase();
+        if (!sysSessOk) return;
+
+        (sys.examTypeAssignments || []).forEach((eta, idx) => {
+          if (eta.enabled === false || !eta.examType) return;
+          const existingByTitle = [...cardsMap.values()].find(
+            (c) => c.title.toLowerCase() === String(eta.examType).trim().toLowerCase()
+          );
+          if (existingByTitle) {
+            if (!existingByTitle.term && eta.term) existingByTitle.term = String(eta.term).trim();
+            if (!existingByTitle.session && sys.session) existingByTitle.session = String(sys.session).trim();
+            if (!existingByTitle.description && eta.description) existingByTitle.description = String(eta.description).trim();
+          } else {
+            ensureCard({
+              key: `sys-${sys._id}-${idx}`,
+              title: eta.examType,
+              description: eta.description || "",
+              term: eta.term || "",
+              session: sys.session || "",
+              order: Number(eta.order) || 100 + idx,
+            });
+          }
+        });
+      });
+
+      // 3. Attach ExamSchedule docs and their subject papers
+      const allPapers = [];
+      studentSchedules.forEach((sc, sIdx) => {
+        const targetLabel = String(sc.examType || sc.examName || "").trim();
+        const nameLower = String(sc.examName || "").trim().toLowerCase();
+        const typeLower = String(sc.examType || "").trim().toLowerCase();
+
+        let card = [...cardsMap.values()].find(
+          (c) =>
+            (typeLower && c.title.toLowerCase() === typeLower) ||
+            (nameLower && c.title.toLowerCase() === nameLower)
+        );
+        if (!card) {
+          card = ensureCard({
+            key: `sc-${sc._id}`,
+            title: targetLabel || `Exam ${sIdx + 1}`,
+            description: sc.additionalInfo || "",
+            session: sc.session || "",
+            order: 500 + sIdx,
+          });
+        }
+        if (!card) return;
+
+        if (sc.session && !card.session) card.session = String(sc.session).trim();
+        if (sc.startDate && (!card.startDate || new Date(sc.startDate) < new Date(card.startDate))) {
+          card.startDate = sc.startDate;
+        }
+        if (sc.endDate && (!card.endDate || new Date(sc.endDate) > new Date(card.endDate))) {
+          card.endDate = sc.endDate;
+        }
+
+        const papers = (sc.subjects || []).map((subj, pIdx) => normalizePaper(subj, sc, pIdx));
+        papers.forEach((p) => {
+          card.papers.push(p);
+          allPapers.push(p);
+        });
+        card.schedules.push({
+          id: String(sc._id),
+          examName: String(sc.examName || "").trim(),
+          examType: String(sc.examType || "").trim(),
+          session: String(sc.session || "").trim(),
+          startDate: sc.startDate || null,
+          endDate: sc.endDate || null,
+          seating: String(sc.seating || "").trim(),
+          additionalInfo: String(sc.additionalInfo || "").trim(),
+          paperCount: papers.length,
+        });
+      });
+
+      const examTypes = [...cardsMap.values()]
+        .map((c) => {
+          const sortedPapers = [...c.papers].sort((a, b) => {
+            const da = a.date ? new Date(a.date).getTime() : Number.MAX_SAFE_INTEGER;
+            const db = b.date ? new Date(b.date).getTime() : Number.MAX_SAFE_INTEGER;
+            return da - db;
+          });
+          const dates = sortedPapers.map((p) => p.date).filter(Boolean).map((d) => new Date(d).getTime());
+          const startDate = c.startDate || (dates.length ? new Date(Math.min(...dates)) : null);
+          const endDate = c.endDate || (dates.length ? new Date(Math.max(...dates)) : null);
+          const upcomingCount = sortedPapers.filter((p) => p.status === "Upcoming" || p.status === "Today").length;
+          return {
+            id: c.id,
+            title: c.title,
+            code: c.code,
+            description: c.description,
+            commonType: c.commonType,
+            term: c.term,
+            session: c.session,
+            defaultMaxMarks: c.defaultMaxMarks,
+            defaultDuration: c.defaultDuration,
+            order: c.order,
+            startDate,
+            endDate,
+            paperCount: sortedPapers.length,
+            upcomingCount,
+            hasSchedule: sortedPapers.length > 0,
+            papers: sortedPapers,
+            schedules: c.schedules,
+          };
+        })
+        .sort((a, b) => {
+          if (a.hasSchedule !== b.hasSchedule) return a.hasSchedule ? -1 : 1;
+          return (a.order ?? 999) - (b.order ?? 999);
+        });
+
+      const upcomingPapersList = allPapers
+        .filter((p) => p.status === "Upcoming" || p.status === "Today")
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      const nextExam = upcomingPapersList[0] || null;
+
+      const sessionNames = sessionDocs
+        .map((s) => s.name || s.data?.sessionName || s.data?.name)
+        .filter(Boolean);
+      const sessions = Array.from(new Set([
+        currentSession,
+        ...sessionNames,
+        ...rawSchedules.map((sc) => sc.session),
+      ].map((v) => String(v || "").trim()).filter(Boolean)));
+
+      return res.json({
+        success: true,
+        data: {
+          school: schoolDoc
+            ? {
+                name: schoolDoc.school_name || "",
+                address: [schoolDoc.address, schoolDoc.city, schoolDoc.state, schoolDoc.pincode].filter(Boolean).join(", "),
+                phone: schoolDoc.phone || "",
+                email: schoolDoc.email || "",
+                image: schoolDoc.school_image || "",
+              }
+            : null,
+          student: {
+            id: String(admissionDoc?._id || studentDoc?._id || ""),
+            name: studentName,
+            admissionNo: String(admissionDoc?.admissionNo || "").trim(),
+            rollNumber: String(admissionDoc?.rollNumber || studentDoc?.roll_number || "").trim(),
+            className,
+            section,
+            photo: admissionDoc?.photo || admissionDoc?.studentImage || studentDoc?.student_image || "",
+          },
+          currentSession,
+          sessions,
+          summary: {
+            totalExamTypes: examTypes.length,
+            scheduledExamTypes: examTypes.filter((e) => e.hasSchedule).length,
+            totalPapers: allPapers.length,
+            upcomingPapers: upcomingPapersList.length,
+            nextExam,
+          },
+          examTypes,
+          allPapers: allPapers.sort((a, b) => {
+            const da = a.date ? new Date(a.date).getTime() : Number.MAX_SAFE_INTEGER;
+            const db = b.date ? new Date(b.date).getTime() : Number.MAX_SAFE_INTEGER;
+            return da - db;
+          }),
+        },
+      });
+    } catch (error) {
+      return handleError(res, error, "Unable to load your exam schedule");
+    }
   },
 };
 

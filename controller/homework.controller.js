@@ -14,40 +14,149 @@ const { canonicalRbacRoleName } = require("../utils/rbacRoleNames");
 const Student = require("../model/role/student.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 
-const getStudentHomeworkScope = async (req) => {
+const getSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
+const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(String(value || ""));
+
+const resolveStudentHomeworkContext = async (req) => {
   const schoolId = getSchoolId(req);
   const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
-  const admissionQuery =
-    roleUpper === "PARENT"
-      ? { school: schoolId, parentUser: req.user.id }
-      : { school: schoolId, studentUser: req.user.id };
+  const isParent = roleUpper === "PARENT";
+  const candidateIds = new Set();
+  [
+    req.user?.studentId,
+    req.user?.id,
+    req.user?._id,
+    ...(Array.isArray(req.rbac?.scope?.studentIds) ? req.rbac.scope.studentIds : []),
+  ].forEach((val) => {
+    if (isValidObjectId(val)) candidateIds.add(String(val));
+  });
+  const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+  const userAdmissionNo = String(req.user?.admissionNo || "").trim();
+  const userEmail = String(req.user?.email || "").trim().toLowerCase();
+  const escapedEmail = userEmail ? userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
 
-  const [student, admission] = await Promise.all([
-    roleUpper === "PARENT"
-      ? Promise.resolve(null)
-      : Student.findOne({ _id: req.user.id, school: schoolId }).select("student_class").lean(),
-    StudentAdmission.findOne(admissionQuery).select("class section").lean(),
+  const admissionOr = [];
+  if (isParent && req.user?.id && isValidObjectId(req.user.id)) {
+    admissionOr.push({ parentUser: req.user.id });
+  }
+  if (!isParent && req.user?.id && isValidObjectId(req.user.id)) {
+    admissionOr.push({ studentUser: req.user.id });
+  }
+  if (oidList.length > 0) admissionOr.push({ _id: { $in: oidList } });
+  if (userAdmissionNo) admissionOr.push({ admissionNo: userAdmissionNo });
+  if (escapedEmail) admissionOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+  const studentOr = [];
+  if (!isParent && oidList.length > 0) studentOr.push({ _id: { $in: oidList } });
+  if (!isParent && escapedEmail) studentOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+  const [admissionDocInitial, studentDoc] = await Promise.all([
+    admissionOr.length > 0
+      ? StudentAdmission.findOne({ school: schoolId, $or: admissionOr })
+          .populate("class", "class_text class_num")
+          .lean()
+      : Promise.resolve(null),
+    studentOr.length > 0
+      ? Student.findOne({ school: schoolId, $or: studentOr })
+          .populate("student_class", "class_text class_num")
+          .lean()
+      : Promise.resolve(null),
   ]);
-  const classId = admission?.class || student?.student_class;
-  if (!classId) return null;
 
-  const filter = { school: schoolId, class: classId };
-  let sectionId = isValidObjectId(admission?.section) ? admission.section : null;
-  if (!sectionId && admission?.section) {
-    const secName = String(admission.section).trim();
+  let admissionDoc = admissionDocInitial;
+  if (!admissionDoc && studentDoc) {
+    const fallbackOr = [];
+    if (studentDoc.email) {
+      const esc = String(studentDoc.email).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      fallbackOr.push({ email: new RegExp(`^${esc}$`, "i") });
+    }
+    if (studentDoc.roll_number) {
+      fallbackOr.push({ rollNumber: String(studentDoc.roll_number).trim() });
+    }
+    if (fallbackOr.length > 0) {
+      admissionDoc = await StudentAdmission.findOne({ school: schoolId, $or: fallbackOr })
+        .populate("class", "class_text class_num")
+        .lean();
+    }
+  }
+
+  const classId =
+    admissionDoc?.class?._id ||
+    admissionDoc?.class ||
+    studentDoc?.student_class?._id ||
+    studentDoc?.student_class ||
+    null;
+
+  let sectionId = isValidObjectId(admissionDoc?.section) ? admissionDoc.section : null;
+  let sectionName = "";
+  if (!sectionId && admissionDoc?.section) {
+    const secName = String(admissionDoc.section).trim();
+    sectionName = secName;
     if (secName) {
       const escaped = secName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const secDoc = await Section.findOne({
         school: schoolId,
         name: new RegExp(`^${escaped}$`, "i"),
       })
-        .select("_id")
+        .select("_id name")
         .lean();
-      if (secDoc?._id) sectionId = secDoc._id;
+      if (secDoc?._id) {
+        sectionId = secDoc._id;
+        sectionName = secDoc.name || secName;
+      }
     }
+  } else if (sectionId) {
+    const secDoc = await Section.findOne({ _id: sectionId, school: schoolId }).select("name").lean();
+    if (secDoc?.name) sectionName = secDoc.name;
   }
-  if (sectionId) {
-    filter.$or = [{ section: sectionId }, { section: null }, { section: { $exists: false } }];
+
+  const studentIdSet = new Set();
+  if (studentDoc?._id) studentIdSet.add(String(studentDoc._id));
+  if (admissionDoc?._id) studentIdSet.add(String(admissionDoc._id));
+  if (admissionDoc?.studentUser && isValidObjectId(admissionDoc.studentUser)) {
+    studentIdSet.add(String(admissionDoc.studentUser));
+  }
+  if (!isParent && isValidObjectId(req.user?.id)) studentIdSet.add(String(req.user.id));
+
+  const studentObjectIds = [...studentIdSet]
+    .filter((id) => isValidObjectId(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const primaryStudentId =
+    studentDoc?._id ||
+    (admissionDoc?.studentUser && isValidObjectId(admissionDoc.studentUser) ? admissionDoc.studentUser : null) ||
+    admissionDoc?._id ||
+    (isValidObjectId(req.user?.id) ? req.user.id : null);
+
+  const studentProfile = {
+    id: String(admissionDoc?._id || studentDoc?._id || ""),
+    name: admissionDoc
+      ? [admissionDoc.firstName, admissionDoc.lastName].filter(Boolean).join(" ").trim()
+      : String(studentDoc?.name || req.user?.name || req.user?.owner_name || "Student").trim(),
+    admissionNo: String(admissionDoc?.admissionNo || "").trim(),
+    rollNumber: String(admissionDoc?.rollNumber || studentDoc?.roll_number || "").trim(),
+    className: String(admissionDoc?.class?.class_text || studentDoc?.student_class?.class_text || "").trim(),
+    section: sectionName || String(admissionDoc?.section || "").trim(),
+    photo: admissionDoc?.photo || admissionDoc?.studentImage || studentDoc?.student_image || "",
+  };
+
+  return {
+    schoolId,
+    studentProfile,
+    classId,
+    sectionId,
+    studentObjectIds,
+    primaryStudentId,
+  };
+};
+
+const getStudentHomeworkScope = async (req) => {
+  const ctx = await resolveStudentHomeworkContext(req);
+  if (!ctx.classId) return null;
+
+  const filter = { school: ctx.schoolId, class: ctx.classId };
+  if (ctx.sectionId) {
+    filter.$or = [{ section: ctx.sectionId }, { section: null }, { section: { $exists: false } }];
   }
   return filter;
 };
@@ -57,9 +166,6 @@ const COMMUNICATE_HOMEWORK_FILE_EXTENSIONS = new Set([
   ".csv", ".doc", ".docx", ".jpeg", ".jpg", ".pdf", ".png", ".ppt", ".pptx",
   ".txt", ".xls", ".xlsx", ".zip",
 ]);
-
-const getSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
-const isValidObjectId = (value) => mongoose.Types.ObjectId.isValid(String(value || ""));
 const homeworkPopulate = (query) => query
   .populate("class", "class_text class_num")
   .populate("section", "name")
@@ -624,6 +730,308 @@ module.exports = {
     } catch (error) {
       console.error("Error evaluating homework:", error);
       res.status(500).json({ success: false, message: "Error evaluating homework", error: error.message });
+    }
+  },
+
+  // Dynamic student/parent homework dashboard & assignments list
+  getMyHomework: async (req, res) => {
+    try {
+      const ctx = await resolveStudentHomeworkContext(req);
+      const { date: dateFilter = "", subject: subjectFilter = "", status: statusFilter = "" } = req.query || {};
+
+      if (!ctx.classId) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            student: ctx.studentProfile,
+            summary: { total: 0, pending: 0, dueToday: 0, upcoming: 0, overdue: 0, submitted: 0, evaluated: 0 },
+            subjects: [],
+            assignments: [],
+          },
+        });
+      }
+
+      const filter = { school: ctx.schoolId, class: ctx.classId };
+      if (ctx.sectionId) {
+        filter.$or = [{ section: ctx.sectionId }, { section: null }, { section: { $exists: false } }];
+      }
+
+      const homeworks = await Homework.find(filter)
+        .populate("class", "class_text class_num")
+        .populate("section", "name")
+        .populate("subject", "subject_name")
+        .populate("teacher", "name")
+        .sort({ homework_date: -1, createdAt: -1 })
+        .lean();
+
+      const hwIds = homeworks.map((h) => h._id);
+      const submissions =
+        hwIds.length > 0 && ctx.studentObjectIds.length > 0
+          ? await HomeworkSubmission.find({
+              homework: { $in: hwIds },
+              student: { $in: ctx.studentObjectIds },
+            })
+              .populate("evaluated_by", "name")
+              .sort({ submitted_date: -1 })
+              .lean()
+          : [];
+
+      const submissionByHw = new Map();
+      submissions.forEach((sub) => {
+        const key = String(sub.homework);
+        if (!submissionByHw.has(key)) submissionByHw.set(key, sub);
+      });
+
+      const toYmd = (val) => {
+        if (!val) return "";
+        const dt = new Date(val);
+        if (Number.isNaN(dt.getTime())) return "";
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, "0");
+        const d = String(dt.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      };
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      const allAssignments = homeworks.map((hw) => {
+        const sub = submissionByHw.get(String(hw._id)) || null;
+        const dueDateObj = hw.submission_date ? new Date(hw.submission_date) : null;
+        if (dueDateObj && !Number.isNaN(dueDateObj.getTime())) {
+          dueDateObj.setHours(0, 0, 0, 0);
+        }
+        const daysRemaining =
+          dueDateObj && !Number.isNaN(dueDateObj.getTime())
+            ? Math.round((dueDateObj.getTime() - today.getTime()) / 86400000)
+            : null;
+
+        let submissionStatus = "Pending";
+        if (sub?.status === "Evaluated") {
+          submissionStatus = "Evaluated";
+        } else if (sub?.status === "Submitted") {
+          submissionStatus = "Submitted";
+        } else if (daysRemaining !== null && daysRemaining < 0) {
+          submissionStatus = "Overdue";
+        } else if (daysRemaining === 0) {
+          submissionStatus = "Due Today";
+        } else {
+          submissionStatus = "Pending";
+        }
+
+        return {
+          id: String(hw._id),
+          title: String(hw.title || "").trim(),
+          description: String(hw.description || "").trim(),
+          homeworkDate: hw.homework_date || null,
+          homeworkDateYmd: toYmd(hw.homework_date),
+          submissionDate: hw.submission_date || null,
+          submissionDateYmd: toYmd(hw.submission_date),
+          subject: {
+            id: hw.subject?._id ? String(hw.subject._id) : "",
+            name: String(hw.subject?.subject_name || "General").trim(),
+          },
+          className: String(hw.class?.class_text || ctx.studentProfile.className || "").trim(),
+          sectionName: String(hw.section?.name || "All Sections").trim(),
+          teacherName: String(hw.teacher?.name || hw.assignedByName || "Teacher").trim(),
+          marks: Number(hw.marks) || 0,
+          attachment: String(hw.attachment || "").trim(),
+          attachmentName: String(hw.attachmentName || "").trim(),
+          status: String(hw.status || "Active"),
+          submissionStatus,
+          daysRemaining,
+          studentSubmission: sub
+            ? {
+                id: String(sub._id),
+                submissionText: String(sub.submission_text || ""),
+                attachment: String(sub.attachment || ""),
+                submittedDate: sub.submitted_date || null,
+                marks: Number(sub.marks) || 0,
+                maxMarks: Number(sub.max_marks) || Number(hw.marks) || 100,
+                remarks: String(sub.remarks || ""),
+                status: sub.status,
+                evaluatedBy: String(sub.evaluated_by?.name || ""),
+                evaluatedDate: sub.evaluated_date || null,
+              }
+            : null,
+        };
+      });
+
+      const subjectMap = new Map();
+      allAssignments.forEach((a) => {
+        if (a.subject?.name) {
+          const key = a.subject.id || a.subject.name.toLowerCase();
+          if (!subjectMap.has(key)) subjectMap.set(key, a.subject);
+        }
+      });
+      const subjects = [...subjectMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+      const summary = {
+        total: allAssignments.length,
+        pending: allAssignments.filter((a) => a.submissionStatus === "Pending").length,
+        dueToday: allAssignments.filter((a) => a.submissionStatus === "Due Today").length,
+        upcoming: allAssignments.filter(
+          (a) => a.submissionStatus === "Pending" && a.daysRemaining !== null && a.daysRemaining > 0
+        ).length,
+        overdue: allAssignments.filter((a) => a.submissionStatus === "Overdue").length,
+        submitted: allAssignments.filter((a) => a.submissionStatus === "Submitted").length,
+        evaluated: allAssignments.filter((a) => a.submissionStatus === "Evaluated").length,
+      };
+
+      const normDate = String(dateFilter || "").trim().slice(0, 10);
+      const normSubject = String(subjectFilter || "").trim().toLowerCase();
+      const normStatus = String(statusFilter || "").trim().toLowerCase();
+
+      const assignments = allAssignments.filter((a) => {
+        if (normDate && a.homeworkDateYmd !== normDate && a.submissionDateYmd !== normDate) {
+          return false;
+        }
+        if (normSubject && normSubject !== "all") {
+          const matchId = a.subject.id.toLowerCase() === normSubject;
+          const matchName = a.subject.name.toLowerCase() === normSubject;
+          if (!matchId && !matchName) return false;
+        }
+        if (normStatus && normStatus !== "all") {
+          if (a.submissionStatus.toLowerCase() !== normStatus) return false;
+        }
+        return true;
+      });
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          student: ctx.studentProfile,
+          summary,
+          subjects,
+          assignments,
+        },
+      });
+    } catch (error) {
+      console.error("Error fetching student homework:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Unable to load your homework.",
+        error: error.message,
+      });
+    }
+  },
+
+  // Submit or update student's homework (supports JSON and multipart/form-data file upload)
+  submitMyHomework: async (req, res) => {
+    let uploadedFile = null;
+    try {
+      const parsed = await parseCommunicateHomeworkRequest(req);
+      const fields = parsed.fields || {};
+      uploadedFile = parsed.file || null;
+
+      const homeworkId = String(fields.homeworkId || "").trim();
+      const submissionText = String(fields.submission_text || fields.submissionText || "").trim();
+      let attachmentUrl = String(fields.attachment || "").trim();
+
+      if (!isValidObjectId(homeworkId)) {
+        return res.status(400).json({ success: false, message: "Invalid homework ID." });
+      }
+
+      const ctx = await resolveStudentHomeworkContext(req);
+      if (!ctx.classId || !ctx.primaryStudentId) {
+        return res.status(403).json({ success: false, message: "Student class is not assigned." });
+      }
+
+      const scope = { school: ctx.schoolId, class: ctx.classId };
+      if (ctx.sectionId) {
+        scope.$or = [{ section: ctx.sectionId }, { section: null }, { section: { $exists: false } }];
+      }
+
+      const homework = await Homework.findOne({ _id: homeworkId, ...scope }).select("_id marks").lean();
+      if (!homework) {
+        return res.status(404).json({ success: false, message: "Homework not found for your class." });
+      }
+
+      if (uploadedFile) {
+        validateHomeworkAttachment(uploadedFile);
+        attachmentUrl = await uploadToCloudinary(uploadedFile.filepath, "homework-submissions");
+      } else if (attachmentUrl && !/^https?:\/\//i.test(attachmentUrl)) {
+        return res.status(400).json({ success: false, message: "Attachment must be a valid HTTP or HTTPS URL." });
+      }
+
+      if (!submissionText && !attachmentUrl) {
+        return res.status(400).json({ success: false, message: "Please enter your answer or attach a file/link." });
+      }
+
+      const existing = await HomeworkSubmission.findOne({
+        homework: homework._id,
+        student: { $in: ctx.studentObjectIds },
+      });
+
+      if (existing) {
+        if (existing.status === "Evaluated") {
+          return res.status(400).json({
+            success: false,
+            message: "This homework has already been evaluated by your teacher.",
+          });
+        }
+        existing.submission_text = submissionText;
+        if (attachmentUrl) existing.attachment = attachmentUrl;
+        existing.submitted_date = new Date();
+        existing.status = "Submitted";
+        await existing.save();
+
+        return res.status(200).json({
+          success: true,
+          message: "Homework submission updated successfully.",
+          data: {
+            id: String(existing._id),
+            submissionText: existing.submission_text,
+            attachment: existing.attachment,
+            submittedDate: existing.submitted_date,
+            marks: Number(existing.marks) || 0,
+            maxMarks: Number(existing.max_marks) || Number(homework.marks) || 100,
+            remarks: existing.remarks || "",
+            status: existing.status,
+          },
+        });
+      }
+
+      const submission = await HomeworkSubmission.create({
+        homework: homework._id,
+        student: ctx.primaryStudentId,
+        submission_text: submissionText,
+        attachment: attachmentUrl || "",
+        max_marks: Number(homework.marks) || 100,
+        submitted_date: new Date(),
+        status: "Submitted",
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: "Homework submitted successfully.",
+        data: {
+          id: String(submission._id),
+          submissionText: submission.submission_text,
+          attachment: submission.attachment,
+          submittedDate: submission.submitted_date,
+          marks: 0,
+          maxMarks: Number(submission.max_marks) || Number(homework.marks) || 100,
+          remarks: "",
+          status: submission.status,
+        },
+      });
+    } catch (error) {
+      if (error.statusCode === 400) {
+        return res.status(400).json({ success: false, message: error.message });
+      }
+      if (error.httpCode === 413 || error.code === 1009) {
+        return res.status(413).json({ success: false, message: "Attachment file must be 5 MB or smaller." });
+      }
+      console.error("Error submitting student homework:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Unable to submit your homework.",
+        error: error.message,
+      });
+    } finally {
+      const filesToClean = [uploadedFile, ...(uploadedFile?.uploadedFiles || [])].filter(Boolean);
+      if (filesToClean.length > 0) await removeHomeworkTempFiles(filesToClean);
     }
   },
 };

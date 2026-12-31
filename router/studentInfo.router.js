@@ -13,6 +13,7 @@ router.post("/attendance-message/send", authMiddleware(roles), controller.sendAt
 router.post("/student-leave/apply", authMiddleware(roles), controller.applyStudentLeave);
 router.get("/student-leave/records", authMiddleware(roles), controller.listStudentLeaves);
 router.put("/student-leave/:id/status", authMiddleware(roles), controller.updateStudentLeaveStatus);
+router.delete("/student-leave/:id", authMiddleware(roles), controller.cancelStudentLeave);
 router.get("/student-leave/quotas", authMiddleware(roles), controller.listLeaveQuotas);
 router.post("/student-leave/quotas", authMiddleware(roles), controller.saveLeaveQuota);
 router.delete("/student-leave/quotas/:id", authMiddleware(roles), controller.deleteLeaveQuota);

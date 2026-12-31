@@ -2,11 +2,62 @@ const mongoose = require("mongoose");
 const CampusFeed = require("../model/campusFeed.model");
 const Event = require("../model/event.model");
 const Communication = require("../model/communication.model");
+const Class = require("../model/class.model");
+const Teacher = require("../model/role/teacher.model");
+const HumanResource = require("../model/humanResource.model");
+const Student = require("../model/role/student.model");
 const formidable = require("formidable");
 const { uploadToCloudinary } = require("../utils/cloudinaryUpload");
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school;
 const authorName = (req) => req.user?.name || req.user?.username || "Campus member";
+
+const resolveAuthorName = async (req) => {
+  const jwtName = String(req.user?.name || "").trim();
+  if (jwtName) return jwtName;
+  const userId = req.user?.id || req.user?._id;
+  if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+    const [hrDoc, teacherDoc] = await Promise.all([
+      HumanResource.findById(userId).select("data").lean().catch(() => null),
+      Teacher.findById(userId).select("name").lean().catch(() => null),
+    ]);
+    if (hrDoc?.data) {
+      const d = hrDoc.data;
+      const full = [d.firstName, d.lastName].filter(Boolean).join(" ").trim();
+      const candidate = String(d.fullName || d.staffName || d.name || full || "").trim();
+      if (candidate) return candidate;
+    }
+    if (teacherDoc?.name) return String(teacherDoc.name).trim();
+  }
+  return authorName(req);
+};
+
+const resolveTargetClasses = async (school, visibility = "school", rawClassIds = []) => {
+  if (visibility !== "class") {
+    return {
+      visibility: ["school", "staff"].includes(visibility) ? visibility : "school",
+      targetClassIds: [],
+      targetClassNames: [],
+    };
+  }
+  const ids = Array.isArray(rawClassIds) ? rawClassIds : [];
+  const validIds = [...new Set(ids.map((id) => String(id || "").trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
+  if (validIds.length === 0) {
+    return { error: "Please select at least one grade for specific-grade posts." };
+  }
+  const docs = await Class.find({ school, _id: { $in: validIds } })
+    .select("_id class_text class_num")
+    .sort({ class_num: 1, class_text: 1 })
+    .lean();
+  if (docs.length === 0) {
+    return { error: "Please select at least one valid grade." };
+  }
+  return {
+    visibility: "class",
+    targetClassIds: docs.map((c) => c._id),
+    targetClassNames: docs.map((c) => String(c.class_text || c.class_num || "Class").trim()),
+  };
+};
 
 const toTags = (content, tags) => {
   const explicit = Array.isArray(tags) ? tags : [];
@@ -65,6 +116,7 @@ module.exports = {
   getFeed: async (req, res) => {
     try {
       const { postType, authorId, myPosts } = req.query;
+      const gradeId = req.query.gradeId || req.query.classId || "";
       const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
       const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
       const school = mongoose.Types.ObjectId.isValid(schoolId(req))
@@ -72,7 +124,28 @@ module.exports = {
         : null;
       if (!school) return res.status(401).json({ success: false, message: "Invalid school context." });
       const query = { school };
-      if (req.user.role === "STUDENT") query.visibility = "school";
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      if (String(req.user.role || "").toUpperCase() === "STUDENT") {
+        let studentClassId = req.user.classId || null;
+        if (!studentClassId && mongoose.Types.ObjectId.isValid(req.user.id)) {
+          const studentDoc = await Student.findById(req.user.id).select("student_class").lean().catch(() => null);
+          studentClassId = studentDoc?.student_class || null;
+        }
+        query.$or = studentClassId && mongoose.Types.ObjectId.isValid(studentClassId)
+          ? [
+              { visibility: "school" },
+              { visibility: "class", targetClassIds: new mongoose.Types.ObjectId(studentClassId) },
+            ]
+          : [{ visibility: "school" }];
+      } else if (gradeId === "everyone") {
+        query.visibility = "school";
+      } else if (gradeId && mongoose.Types.ObjectId.isValid(gradeId)) {
+        query.visibility = "class";
+        query.targetClassIds = new mongoose.Types.ObjectId(gradeId);
+      }
+
       if (postType) {
         if (!["general", "event", "announcement", "poll"].includes(postType)) {
           return res.status(400).json({ success: false, message: "Invalid post type." });
@@ -88,7 +161,7 @@ module.exports = {
         query.authorId = authorId;
       }
 
-      const [posts, total, trendingRows, contributors, people, upcomingEvents, communicationEvents] = await Promise.all([
+      const [posts, total, trendingRows, contributors, people, upcomingEvents, communicationEvents, classDocs] = await Promise.all([
         CampusFeed.find(query)
           .sort({ isPinned: -1, createdAt: -1 })
           .skip((page - 1) * limit)
@@ -133,17 +206,25 @@ module.exports = {
         ]),
         Event.find({
           school,
-          status: "upcoming",
-          date: { $gte: new Date() },
+          status: { $nin: ["cancelled", "Cancelled"] },
+          date: { $gte: today },
         }).sort({ date: 1 }).limit(5).lean(),
         Communication.find({
           school,
           resource: "events",
         }).sort({ createdAt: -1 }).lean(),
+        Class.find({ school, active: { $ne: false } })
+          .select("_id class_text class_num")
+          .sort({ class_num: 1, class_text: 1 })
+          .lean(),
       ]);
 
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const classes = classDocs.map((c) => ({
+        _id: String(c._id),
+        name: String(c.class_text || c.class_num || "Class").trim(),
+        class_num: c.class_num,
+      }));
+
       const normalizedCommunicationEvents = communicationEvents
         .map((record) => {
           const data = record.data || {};
@@ -189,6 +270,7 @@ module.exports = {
           trending: trendingRows.map((item) => ({ tag: item._id, count: item.count })),
           contributors,
           people,
+          classes,
           upcomingEvents: mergedUpcomingEvents,
           pagination: {
             page,
@@ -205,8 +287,14 @@ module.exports = {
 
   createPost: async (req, res) => {
     try {
-      const { content, tags, visibility = "school", postType = "general", media, eventRef, poll } = req.body;
+      const { content, tags, visibility = "school", targetClassIds = [], postType = "general", media, eventRef, poll } = req.body;
       if (!content || !String(content).trim()) return res.status(400).json({ success: false, message: "Post content is required" });
+
+      const targetResult = await resolveTargetClasses(schoolId(req), visibility, targetClassIds);
+      if (targetResult.error) {
+        return res.status(400).json({ success: false, message: targetResult.error });
+      }
+
       let pollData;
       if (postType === "poll") {
         const opts = Array.isArray(poll?.options) ? poll.options.map((o) => ({ text: String(o?.text || "").trim(), votes: [] })).filter((o) => o.text) : [];
@@ -214,15 +302,19 @@ module.exports = {
         pollData = { question: String(poll?.question || content).trim().slice(0, 300), options: opts.slice(0, 6), allowMultiple: Boolean(poll?.allowMultiple), endsAt: poll?.endsAt ? new Date(poll.endsAt) : null };
       }
 
+      const resolvedName = await resolveAuthorName(req);
+
       const postData = {
         school: schoolId(req),
         authorId: req.user.id,
-        authorName: authorName(req),
+        authorName: resolvedName,
         authorUsername: req.user?.username || req.user?.email || "",
         authorRole: req.user.role || "Student",
         content: String(content).trim(),
         tags: toTags(content, tags),
-        visibility,
+        visibility: targetResult.visibility,
+        targetClassIds: targetResult.targetClassIds,
+        targetClassNames: targetResult.targetClassNames,
         postType,
         media: media || [],
         eventRef: eventRef || undefined,
@@ -231,7 +323,7 @@ module.exports = {
 
       const post = await CampusFeed.create(postData);
       const populatedPost = await CampusFeed.findById(post._id).populate("eventRef", "title date location category").lean();
-      
+
       res.status(201).json({ success: true, data: populatedPost, message: "Post published" });
     } catch (error) {
       res.status(500).json({ success: false, message: "Unable to publish post", error: error.message });
@@ -254,7 +346,8 @@ module.exports = {
   addComment: async (req, res) => {
     try {
       if (!req.body.text || !String(req.body.text).trim()) return res.status(400).json({ success: false, message: "Comment is required" });
-      const post = await CampusFeed.findOneAndUpdate({ _id: req.params.id, school: schoolId(req) }, { $push: { comments: { authorId: req.user.id, authorName: authorName(req), text: String(req.body.text).trim() } } }, { new: true });
+      const resolvedName = await resolveAuthorName(req);
+      const post = await CampusFeed.findOneAndUpdate({ _id: req.params.id, school: schoolId(req) }, { $push: { comments: { authorId: req.user.id, authorName: resolvedName, text: String(req.body.text).trim() } } }, { new: true });
       if (!post) return res.status(404).json({ success: false, message: "Post not found" });
       res.status(201).json({ success: true, data: post.comments[post.comments.length - 1] });
     } catch (error) {
@@ -269,14 +362,24 @@ module.exports = {
       const isAdmin = ["SCHOOL", "VICEADMIN", "VICE_ADMIN"].includes(req.user.role);
       if (String(post.authorId) !== String(req.user.id) && !isAdmin)
         return res.status(403).json({ success: false, message: "Only the author or admin can edit" });
-      const { content, tags, media, visibility } = req.body || {};
+      const { content, tags, media, visibility, targetClassIds } = req.body || {};
       if (content !== undefined) {
         if (!String(content).trim()) return res.status(400).json({ success: false, message: "Content cannot be empty" });
         post.content = String(content).trim();
         post.tags = toTags(post.content, tags);
       }
       if (media !== undefined) post.media = media;
-      if (visibility !== undefined) post.visibility = visibility;
+      if (visibility !== undefined || targetClassIds !== undefined) {
+        const nextVisibility = visibility !== undefined ? visibility : post.visibility;
+        const nextClassIds = targetClassIds !== undefined ? targetClassIds : post.targetClassIds;
+        const targetResult = await resolveTargetClasses(schoolId(req), nextVisibility, nextClassIds);
+        if (targetResult.error) {
+          return res.status(400).json({ success: false, message: targetResult.error });
+        }
+        post.visibility = targetResult.visibility;
+        post.targetClassIds = targetResult.targetClassIds;
+        post.targetClassNames = targetResult.targetClassNames;
+      }
       await post.save();
       const populated = await CampusFeed.findById(post._id).populate("eventRef", "title date location category").lean();
       res.json({ success: true, data: populated, message: "Post updated" });
@@ -340,7 +443,10 @@ module.exports = {
 
   removePost: async (req, res) => {
     try {
-      const post = await CampusFeed.findOneAndDelete({ _id: req.params.id, school: schoolId(req), authorId: req.user.id });
+      const isAdmin = ["SCHOOL", "VICEADMIN", "VICE_ADMIN"].includes(req.user.role);
+      const filter = { _id: req.params.id, school: schoolId(req) };
+      if (!isAdmin) filter.authorId = req.user.id;
+      const post = await CampusFeed.findOneAndDelete(filter);
       if (!post) return res.status(404).json({ success: false, message: "Post not found or not owned by you" });
       res.json({ success: true, data: req.params.id });
     } catch (error) {

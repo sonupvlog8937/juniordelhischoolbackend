@@ -14,7 +14,7 @@ const { markAbsentUserStatus } = require('../controller/markAbsentUserStatus.con
 const authMiddleware = require('../auth/auth')
 // Mark attendance
 router.post('/mark',authMiddleware(['TEACHER']) , markAttendance);
-router.get('/sheet', authMiddleware(['SCHOOL', 'TEACHER', 'VICEADMIN', 'VICE_ADMIN']), getDailyAttendanceSheet);
+router.get('/sheet', authMiddleware(['SCHOOL', 'TEACHER', 'VICEADMIN', 'VICE_ADMIN', 'STUDENT', 'PARENT']), getDailyAttendanceSheet);
 router.post('/sheet/save', authMiddleware(['SCHOOL', 'TEACHER', 'VICEADMIN', 'VICE_ADMIN']), saveDailyAttendanceSheet);
 router.get('/school/overview', authMiddleware(['SCHOOL']), getSchoolAttendanceOverview);
 router.post('/school/mark-absent', authMiddleware(['SCHOOL']), markAbsentUserStatus);

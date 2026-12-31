@@ -1,4 +1,7 @@
 const CurriculumPlanning = require("../model/curriculumPlanning.model");
+const Class = require("../model/class.model");
+const Section = require("../model/section.model");
+const Subject = require("../model/subject.model");
 
 const resources = new Set(["frameworks", "curriculum-maps", "resource-library", "review-dashboard"]);
 
@@ -141,6 +144,44 @@ const normalizeReviewPayload = (body = {}, user = {}, existingData = {}) => {
 };
 
 module.exports = {
+  getMapOptions: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      const [classes, sections, subjects, frameworks] = await Promise.all([
+        Class.find({ school, active: { $ne: false } })
+          .select("_id class_text class_num section")
+          .sort({ class_num: 1, class_text: 1 })
+          .lean(),
+        Section.find({ school, active: { $ne: false } })
+          .select("_id name position")
+          .sort({ position: 1, name: 1 })
+          .lean(),
+        Subject.find({ school, active: { $ne: false } })
+          .select("_id subject_name subject_codename")
+          .sort({ subject_name: 1 })
+          .lean(),
+        CurriculumPlanning.find({
+          school,
+          resource: "frameworks",
+          status: { $ne: "Inactive" },
+        })
+          .sort({ createdAt: -1 })
+          .lean(),
+      ]);
+
+      return res.json({
+        success: true,
+        data: { classes, sections, subjects, frameworks },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: "Unable to load curriculum map options",
+        error: error.message,
+      });
+    }
+  },
+
   list: async (req, res) => {
     try {
       const { resource } = req.params;

@@ -36,6 +36,8 @@ const campusFeedSchema = new mongoose.Schema({
   likes: [{ type: mongoose.Schema.ObjectId }],
   comments: [commentSchema],
   visibility: { type: String, enum: ["school", "staff", "class"], default: "school" },
+  targetClassIds: [{ type: mongoose.Schema.ObjectId, ref: "Class" }],
+  targetClassNames: [{ type: String, trim: true }],
   isPinned: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
@@ -45,6 +47,7 @@ campusFeedSchema.index({ school: 1, createdAt: -1 });
 campusFeedSchema.index({ school: 1, authorId: 1, isPinned: -1, createdAt: -1 });
 campusFeedSchema.index({ school: 1, postType: 1 });
 campusFeedSchema.index({ school: 1, isPinned: 1, createdAt: -1 });
+campusFeedSchema.index({ school: 1, visibility: 1, targetClassIds: 1, createdAt: -1 });
 
 campusFeedSchema.pre("save", function(next) {
   this.updatedAt = Date.now();

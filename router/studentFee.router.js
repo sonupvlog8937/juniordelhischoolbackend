@@ -6,11 +6,13 @@ const feePaymentController = require("../controller/studentFeePayment.controller
 
 const router = express.Router();
 const roles = ["SCHOOL", "VICEADMIN", "VICE_ADMIN", "ACCOUNTANT", "RECEPTIONIST"];
+const readRoles = [...roles, "STUDENT", "PARENT"];
 
-router.get("/resources", authMiddleware(roles), controller.listResources);
-router.get("/summary", authMiddleware(roles), controller.summary);
-router.get("/options", authMiddleware(roles), controller.options);
-router.get("/overview", authMiddleware(roles), controller.overview);
+router.get("/resources", authMiddleware(readRoles), controller.listResources);
+router.get("/summary", authMiddleware(readRoles), controller.summary);
+router.get("/options", authMiddleware(readRoles), controller.options);
+router.get("/overview", authMiddleware(readRoles), controller.overview);
+router.get("/my-fees", authMiddleware(readRoles), feePaymentController.getMyFees);
 router.get("/class-schedule/overview", authMiddleware(roles), controller.getClassScheduleOverview);
 router.get("/class-schedule", authMiddleware(roles), controller.getClassSchedule);
 router.put("/class-schedule", authMiddleware(roles), controller.saveClassSchedule);
@@ -43,7 +45,7 @@ router.post("/multi-group-assign/assign", authMiddleware(roles), feeGroupControl
 router.get("/back-dues/search", authMiddleware(roles), feeGroupController.searchStudentDuesList);
 router.put("/back-dues/student/:studentId", authMiddleware(roles), feeGroupController.upsertStudentBackDue);
 router.get("/payment/search-students", authMiddleware(roles), feePaymentController.searchPaymentStudents);
-router.get("/payment/student/:studentId", authMiddleware(roles), feePaymentController.getStudentPaymentDashboard);
+router.get("/payment/student/:studentId", authMiddleware(readRoles), feePaymentController.getStudentPaymentDashboard);
 router.post("/payment/student/:studentId/assign-group", authMiddleware(roles), feePaymentController.assignStudentFeeGroup);
 router.post("/payment/student/:studentId/collect", authMiddleware(roles), feePaymentController.collectStudentPayment);
 router.put("/payment/receipt/:receiptId", authMiddleware(roles), feePaymentController.updateStudentReceipt);
@@ -62,7 +64,7 @@ router.post("/adjustment-approvals/:id/reject", authMiddleware(roles), feePaymen
 router.get("/reminder/search", authMiddleware(roles), feePaymentController.searchFeeReminderStudents);
 router.post("/reminder/send", authMiddleware(roles), feePaymentController.sendFeeReminders);
 router.get("/reminder/history", authMiddleware(roles), feePaymentController.listFeeReminderHistory);
-router.get("/demand-notice/search", authMiddleware(roles), feePaymentController.searchFeeDemandNotice);
+router.get("/demand-notice/search", authMiddleware(readRoles), feePaymentController.searchFeeDemandNotice);
 router.post("/demand-notice/log", authMiddleware(roles), feePaymentController.logPrintedDemandNotices);
 router.get("/demand-notice-termwise/search", authMiddleware(roles), feePaymentController.searchFeeDemandTermwise);
 router.post("/demand-notice-termwise/log", authMiddleware(roles), feePaymentController.logPrintedDemandTermwise);
@@ -72,8 +74,8 @@ router.get("/promote-structure/history", authMiddleware(roles), feePaymentContro
 router.get("/promote-back-dues/preview", authMiddleware(roles), feePaymentController.previewPromoteBackDues);
 router.post("/promote-back-dues/execute", authMiddleware(roles), feePaymentController.executePromoteBackDues);
 router.get("/promote-back-dues/history", authMiddleware(roles), feePaymentController.listPromoteBackDuesHistory);
-router.get("/student-dues/search", authMiddleware(roles), feePaymentController.searchStudentDuesReport);
-router.get("/payment/search-receipts", authMiddleware(roles), feePaymentController.searchFeePaymentReceipts);
+router.get("/student-dues/search", authMiddleware(readRoles), feePaymentController.searchStudentDuesReport);
+router.get("/payment/search-receipts", authMiddleware(readRoles), feePaymentController.searchFeePaymentReceipts);
 router.get("/:resource", authMiddleware(roles), controller.list);
 router.post("/:resource", authMiddleware(roles), controller.create);
 router.put("/:resource/:id", authMiddleware(roles), controller.update);

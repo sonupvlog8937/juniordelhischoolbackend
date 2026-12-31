@@ -1,6 +1,84 @@
+const mongoose = require("mongoose");
 const ActivityComplaintBook = require("../../model/schoolActivity/complaintBook.model");
+const ActivityComplaintType = require("../../model/schoolActivity/complaintType.model");
+const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
+const Student = require("../../model/role/student.model");
 const { uploadToCloudinary } = require("../../utils/cloudinaryUpload");
 const { toId, parsePagination, paginationMeta, parseMultipart, isMultipart, firstFilePath } = require("../../utils/schoolActivityHelpers");
+
+const MAX_COMPLAINT_IMAGE_BYTES = 5 * 1024 * 1024;
+
+const resolveOwnStudentComplaintContext = async (req) => {
+  const school = toId(req.user?.schoolId || req.user?.school);
+  const userId = req.user?.id || req.user?._id;
+  const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+  const admissionFilter =
+    roleUpper === "PARENT"
+      ? { school, parentUser: userId }
+      : { school, studentUser: userId };
+
+  let admission = school && userId
+    ? await StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
+    : null;
+
+  let studentDoc = null;
+  if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+    studentDoc = await Student.findById(userId)
+      .select("name email phone guardian_phone roll_number student_class")
+      .populate("student_class", "class_text class_num")
+      .lean()
+      .catch(() => null);
+    if (studentDoc && school) {
+      const fallbackOr = [];
+      if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+      if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+      if (fallbackOr.length > 0) {
+        admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+          .populate("class", "class_text class_num")
+          .lean()
+          .catch(() => null);
+      }
+    }
+  }
+
+  const studentIds = [...new Set([userId, admission?._id, admission?.studentUser, studentDoc?._id].filter(Boolean).map(String))]
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const name = admission
+    ? `${admission.firstName || ""} ${admission.lastName || ""}`.trim()
+    : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+
+  return {
+    school,
+    userId,
+    roleUpper,
+    studentIds,
+    primaryStudentId: admission?._id || studentDoc?._id || (mongoose.Types.ObjectId.isValid(userId) ? userId : null),
+    name,
+    phone: admission?.mobileNumber || admission?.phone || studentDoc?.guardian_phone || studentDoc?.phone || "",
+    grade: String(admission?.class?.class_text || studentDoc?.student_class?.class_text || "").trim(),
+    section: String(admission?.section || "").trim(),
+    admissionNo: String(admission?.admissionNo || "").trim(),
+  };
+};
+
+const buildOwnComplaintFilter = (ctx) => {
+  const or = [];
+  if (ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId)) {
+    or.push({ createdBy: new mongoose.Types.ObjectId(ctx.userId) });
+  }
+  if (ctx.studentIds.length > 0) {
+    or.push({ studentId: { $in: ctx.studentIds } });
+  }
+  if (ctx.admissionNo) {
+    or.push({ admissionNo: ctx.admissionNo });
+  }
+  return {
+    school: ctx.school,
+    $or: or.length > 0 ? or : [{ _id: null }],
+  };
+};
 
 module.exports = {
   getAll: async (req, res) => {
@@ -224,6 +302,135 @@ module.exports = {
     } catch (err) {
       console.error("bulkRemove complaintBook:", err);
       return res.status(500).json({ success: false, message: "Unable to delete complaints" });
+    }
+  },
+
+  myComplaints: async (req, res) => {
+    try {
+      const ctx = await resolveOwnStudentComplaintContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const filter = buildOwnComplaintFilter(ctx);
+      const [complaints, typeDocs] = await Promise.all([
+        ActivityComplaintBook.find(filter).sort({ complaintNo: -1, createdAt: -1 }).limit(200).lean(),
+        ActivityComplaintType.find({ school: ctx.school, status: { $ne: "Inactive" } }).sort({ name: 1 }).lean().catch(() => []),
+      ]);
+
+      const complaintTypes = typeDocs.map((t) => t.name).filter(Boolean);
+      const isResolved = (c) => c.actionStatus === "Resolved" || c.status === "Closed";
+      const resolved = complaints.filter(isResolved).length;
+      const summary = {
+        total: complaints.length,
+        pending: complaints.length - resolved,
+        resolved,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.name,
+            grade: ctx.grade,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          complaintTypes,
+          summary,
+          complaints,
+        },
+      });
+    } catch (err) {
+      console.error("myComplaints:", err);
+      return res.status(500).json({ success: false, message: "Unable to load complaints" });
+    }
+  },
+
+  createMyComplaint: async (req, res) => {
+    try {
+      const ctx = await resolveOwnStudentComplaintContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      let b = req.body || {};
+      let imageFile = null;
+      if (isMultipart(req)) {
+        const parsed = await parseMultipart(req);
+        b = parsed.fields || {};
+        imageFile = parsed.files?.image || parsed.files?.attachment || null;
+      }
+
+      const message = String(b.message || b.description || "").trim();
+      if (!message) {
+        return res.status(400).json({ success: false, message: "Please describe your complaint." });
+      }
+      if (message.length > 5000) {
+        return res.status(400).json({ success: false, message: "Complaint cannot exceed 5,000 characters." });
+      }
+
+      let image = "";
+      const rawFile = Array.isArray(imageFile) ? imageFile[0] : imageFile;
+      const fp = firstFilePath(imageFile);
+      if (fp) {
+        const mime = String(rawFile?.mimetype || rawFile?.type || "");
+        const size = Number(rawFile?.size || 0);
+        if (mime && !mime.startsWith("image/")) {
+          return res.status(400).json({ success: false, message: "Only image files are allowed." });
+        }
+        if (size > MAX_COMPLAINT_IMAGE_BYTES) {
+          return res.status(413).json({ success: false, message: "Image size must be 5MB or smaller." });
+        }
+        image = await uploadToCloudinary(fp, "complaint-books");
+      } else if (typeof b.image === "string" && b.image.trim()) {
+        image = b.image.trim();
+      }
+
+      const doc = await ActivityComplaintBook.create({
+        school: ctx.school,
+        userLabel: ctx.roleUpper === "PARENT" ? "Parent" : "Student",
+        studentId: ctx.primaryStudentId,
+        createdBy: ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId) ? ctx.userId : undefined,
+        admissionNo: ctx.admissionNo,
+        name: ctx.name,
+        phone: ctx.phone,
+        grade: ctx.grade,
+        section: ctx.section,
+        complaintType: String(b.complaintType || "General").trim() || "General",
+        priority: "Medium",
+        message,
+        image,
+        actionStatus: "Pending",
+        status: "Open",
+        date: new Date(),
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: "Complaint registered successfully.",
+        data: doc,
+      });
+    } catch (err) {
+      console.error("createMyComplaint:", err);
+      return res.status(500).json({ success: false, message: "Unable to register complaint", error: err.message });
+    }
+  },
+
+  deleteMyComplaint: async (req, res) => {
+    try {
+      const ctx = await resolveOwnStudentComplaintContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: "Invalid complaint ID." });
+      }
+      const filter = buildOwnComplaintFilter(ctx);
+      const doc = await ActivityComplaintBook.findOne({ _id: req.params.id, ...filter });
+      if (!doc) return res.status(404).json({ success: false, message: "Complaint not found." });
+      if (doc.actionStatus === "Resolved" || doc.status === "Closed") {
+        return res.status(400).json({ success: false, message: "Resolved complaints cannot be withdrawn." });
+      }
+      await doc.deleteOne();
+      return res.json({ success: true, data: doc._id, message: "Complaint withdrawn." });
+    } catch (err) {
+      console.error("deleteMyComplaint:", err);
+      return res.status(500).json({ success: false, message: "Unable to withdraw complaint" });
     }
   },
 };

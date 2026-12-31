@@ -1,8 +1,12 @@
+const mongoose = require("mongoose");
 const Class = require("../model/class.model");
 const Period = require("../model/period.model");
 const Section = require("../model/section.model");
 const Subject = require("../model/subject.model");
 const Teacher = require("../model/role/teacher.model");
+const Student = require("../model/role/student.model");
+const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const ClassTeacher = require("../model/classTeacher.model");
 const TimetableResource = require("../model/timetableResource.model");
 const StudentTimetable = require("../model/studentTimetable.model");
 
@@ -255,6 +259,380 @@ module.exports = {
       return res.json({ success: true, message: "Timetable entry removed" });
     } catch (error) {
       return res.status(500).json({ success: false, message: "Unable to remove timetable entry", error: error.message });
+    }
+  },
+
+  getMyTimetable: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      if (!school) {
+        return res.status(401).json({ success: false, message: "School context missing" });
+      }
+      const isValidId = (val) => mongoose.Types.ObjectId.isValid(String(val || ""));
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const isParent = roleUpper === "PARENT";
+
+      const candidateIds = new Set();
+      [
+        req.user?.studentId,
+        req.user?.id,
+        req.user?._id,
+        ...(Array.isArray(req.rbac?.scope?.studentIds) ? req.rbac.scope.studentIds : []),
+      ].forEach((val) => {
+        if (isValidId(val)) candidateIds.add(String(val));
+      });
+      const oidList = [...candidateIds].map((id) => new mongoose.Types.ObjectId(id));
+      const userAdmissionNo = String(req.user?.admissionNo || "").trim();
+      const userEmail = String(req.user?.email || "").trim().toLowerCase();
+      const escapedEmail = userEmail ? userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+
+      const admissionOr = [];
+      if (isParent && isValidId(req.user?.id)) admissionOr.push({ parentUser: req.user.id });
+      if (!isParent && isValidId(req.user?.id)) admissionOr.push({ studentUser: req.user.id });
+      if (oidList.length > 0) admissionOr.push({ _id: { $in: oidList } });
+      if (userAdmissionNo) admissionOr.push({ admissionNo: userAdmissionNo });
+      if (escapedEmail) admissionOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const studentOr = [];
+      if (!isParent && oidList.length > 0) studentOr.push({ _id: { $in: oidList } });
+      if (!isParent && escapedEmail) studentOr.push({ email: new RegExp(`^${escapedEmail}$`, "i") });
+
+      const [initialAdmission, studentDoc] = await Promise.all([
+        admissionOr.length > 0
+          ? StudentAdmission.findOne({ school, $or: admissionOr })
+              .populate("class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+        studentOr.length > 0
+          ? Student.findOne({ school, $or: studentOr })
+              .populate("student_class", "class_text class_num")
+              .lean()
+          : Promise.resolve(null),
+      ]);
+
+      let admissionDoc = initialAdmission;
+      if (!admissionDoc && studentDoc) {
+        const fallbackOr = [];
+        if (studentDoc.email) {
+          const esc = String(studentDoc.email).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          fallbackOr.push({ email: new RegExp(`^${esc}$`, "i") });
+        }
+        if (studentDoc.roll_number) {
+          fallbackOr.push({ rollNumber: String(studentDoc.roll_number).trim() });
+        }
+        if (fallbackOr.length > 0) {
+          admissionDoc = await StudentAdmission.findOne({ school, $or: fallbackOr })
+            .populate("class", "class_text class_num")
+            .lean();
+        }
+      }
+
+      const classId =
+        admissionDoc?.class?._id ||
+        admissionDoc?.class ||
+        studentDoc?.student_class?._id ||
+        studentDoc?.student_class ||
+        null;
+      const className = String(
+        admissionDoc?.class?.class_text ||
+        studentDoc?.student_class?.class_text ||
+        ""
+      ).trim();
+
+      let sectionId = isValidId(admissionDoc?.section) ? String(admissionDoc.section) : null;
+      let sectionName = "";
+      if (!sectionId && admissionDoc?.section) {
+        const rawSec = String(admissionDoc.section).trim();
+        sectionName = rawSec;
+        if (rawSec) {
+          const esc = rawSec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const secDoc = await Section.findOne({ school, name: new RegExp(`^${esc}$`, "i") })
+            .select("_id name")
+            .lean();
+          if (secDoc?._id) {
+            sectionId = String(secDoc._id);
+            sectionName = secDoc.name || rawSec;
+          }
+        }
+      } else if (sectionId) {
+        const secDoc = await Section.findOne({ _id: sectionId, school }).select("name").lean();
+        if (secDoc?.name) sectionName = secDoc.name;
+      }
+
+      const studentProfile = {
+        id: String(admissionDoc?._id || studentDoc?._id || ""),
+        name: admissionDoc
+          ? [admissionDoc.firstName, admissionDoc.lastName].filter(Boolean).join(" ").trim()
+          : String(studentDoc?.name || req.user?.name || req.user?.owner_name || "Student").trim(),
+        admissionNo: String(admissionDoc?.admissionNo || "").trim(),
+        rollNumber: String(admissionDoc?.rollNumber || studentDoc?.roll_number || "").trim(),
+        className,
+        section: sectionName || String(admissionDoc?.section || "").trim(),
+        photo: admissionDoc?.photo || admissionDoc?.studentImage || studentDoc?.student_image || "",
+      };
+
+      const todayDayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
+
+      if (!classId) {
+        return res.json({
+          success: true,
+          data: {
+            student: studentProfile,
+            classTeacher: "",
+            configName: "",
+            workingDays: DEFAULT_WORKING_DAYS,
+            periods: [],
+            slots: [],
+            subjects: [],
+            summary: {
+              totalWeeklyPeriods: 0,
+              todayDayName,
+              todayPeriods: 0,
+              uniqueSubjects: 0,
+              workingDaysCount: 0,
+            },
+          },
+        });
+      }
+
+      const manualQuery = { school, class: classId };
+      if (sectionId) {
+        manualQuery.$or = [{ section: sectionId }, { section: null }, { section: { $exists: false } }];
+      }
+
+      const ctQuery = { school, class: classId, status: { $ne: "Inactive" } };
+      if (sectionId) {
+        ctQuery.$or = [{ sections: sectionId }, { sections: { $size: 0 } }, { sections: { $exists: false } }];
+      }
+
+      const [periodDocs, resources, manualSlots, classTeacherDoc] = await Promise.all([
+        Period.find({ school, status: "Active" }).sort({ createdAt: 1 }).lean(),
+        TimetableResource.find({
+          school,
+          resource: { $in: ["configurations", "generate", "view-active-timetable"] },
+          status: "Active",
+        })
+          .sort({ createdAt: -1 })
+          .lean(),
+        populateSlot(StudentTimetable.find(manualQuery)).lean(),
+        ClassTeacher.findOne(ctQuery).populate("teacher", "name").lean(),
+      ]);
+
+      const configs = resources.filter((r) => r.resource === "configurations");
+      const generatedList = resources.filter((r) => r.resource === "generate");
+      const manualActiveList = resources.filter((r) => r.resource === "view-active-timetable");
+
+      const matchingConfig = configs.find((cfg) => {
+        const cfgClasses = cfg.data?.classes;
+        if (!Array.isArray(cfgClasses) || cfgClasses.length === 0) return true;
+        return cfgClasses.some((c) => String(c) === String(classId));
+      }) || configs[0] || null;
+
+      const workingDays =
+        Array.isArray(matchingConfig?.data?.workingDays) && matchingConfig.data.workingDays.length > 0
+          ? matchingConfig.data.workingDays
+          : DEFAULT_WORKING_DAYS;
+      const configName = String(matchingConfig?.data?.name || "").trim();
+
+      // Build canonical periods array
+      const canonicalPeriods = [];
+      const periodIndexById = new Map();
+
+      if (periodDocs.length > 0) {
+        periodDocs.forEach((p, idx) => {
+          const order = idx + 1;
+          const label = String(p.period || `Period ${order}`).trim();
+          const isBreak = /break|recess|lunch|assembly/i.test(label);
+          periodIndexById.set(String(p._id), order);
+          canonicalPeriods.push({
+            id: String(p._id),
+            order,
+            label,
+            startTime: String(p.startTime || "").trim(),
+            endTime: String(p.endTime || "").trim(),
+            isBreak,
+          });
+        });
+      } else if (Array.isArray(matchingConfig?.data?.periods) && matchingConfig.data.periods.length > 0) {
+        matchingConfig.data.periods.forEach((p, idx) => {
+          const order = Number(p.order || p.periodNumber) || idx + 1;
+          const label = String(p.label || p.name || p.period || `Period ${order}`).trim();
+          const isBreak = Boolean(p.isBreak) || /break|recess|lunch|assembly/i.test(label);
+          canonicalPeriods.push({
+            id: String(p._id || `p-${order}`),
+            order,
+            label,
+            startTime: String(p.startTime || "").trim(),
+            endTime: String(p.endTime || "").trim(),
+            isBreak,
+          });
+        });
+      }
+
+      const periodByOrder = new Map(canonicalPeriods.map((p) => [p.order, p]));
+      const occupiedCells = new Set();
+      const normalizedSlots = [];
+
+      const canonicalDay = (rawDay) => {
+        const lower = String(rawDay || "").trim().toLowerCase();
+        const found = workingDays.find(
+          (d) => d.toLowerCase() === lower || d.toLowerCase().slice(0, 3) === lower.slice(0, 3)
+        );
+        return found || String(rawDay || "").trim();
+      };
+
+      const pushSlot = (slotObj) => {
+        const dayKey = String(slotObj.day || "").trim().toLowerCase();
+        const cellKey = `${dayKey}||${slotObj.periodNumber}`;
+        if (!dayKey || !slotObj.periodNumber || occupiedCells.has(cellKey)) return;
+        occupiedCells.add(cellKey);
+        normalizedSlots.push(slotObj);
+      };
+
+      // 1. Primary source: StudentTimetable manual entries
+      manualSlots.forEach((s) => {
+        const pId = String(s.period?._id || s.period || "");
+        const order = periodIndexById.get(pId) || normalizedSlots.length + 1;
+        const day = canonicalDay(s.day);
+        pushSlot({
+          id: String(s._id),
+          day,
+          periodId: pId,
+          periodNumber: order,
+          periodLabel: String(s.period?.period || `Period ${order}`).trim(),
+          startTime: String(s.period?.startTime || "").trim(),
+          endTime: String(s.period?.endTime || "").trim(),
+          subject: String(s.subject?.subject_name || "Subject").trim(),
+          teacher: String(s.teacher?.name || "").trim(),
+          room: "",
+          type: "class",
+          source: "manual",
+        });
+      });
+
+      // 2. Secondary source: Generated TimetableResource
+      const matchingGenerated =
+        (matchingConfig && generatedList.find((g) => String(g.data?.configId || "") === String(matchingConfig._id))) ||
+        generatedList[0] ||
+        null;
+
+      if (Array.isArray(matchingGenerated?.data?.schedule)) {
+        const classSchedule = matchingGenerated.data.schedule.find(
+          (item) =>
+            String(item.classId || "") === String(classId) ||
+            (className && String(item.className || "").trim().toLowerCase() === className.toLowerCase())
+        );
+        (classSchedule?.slots || []).forEach((s, idx) => {
+          const pNum = Number(s.period || s.periodNumber) || 0;
+          if (!pNum) return;
+          const pMeta = periodByOrder.get(pNum);
+          const day = canonicalDay(s.day);
+          pushSlot({
+            id: `gen-${day}-${pNum}-${idx}`,
+            day,
+            periodId: pMeta?.id || `p-${pNum}`,
+            periodNumber: pNum,
+            periodLabel: pMeta?.label || `Period ${pNum}`,
+            startTime: String(s.startTime || pMeta?.startTime || "").trim(),
+            endTime: String(s.endTime || pMeta?.endTime || "").trim(),
+            subject: String(s.subjectName || s.subject || "Subject").trim(),
+            teacher: String(s.teacherName || s.teacher || "").trim(),
+            room: String(s.room || s.roomNo || "").trim(),
+            type: String(s.type || s.subjectType || "class").trim(),
+            source: "generated",
+          });
+        });
+      }
+
+      // 3. Tertiary source: view-active-timetable entries
+      manualActiveList.forEach((rec, idx) => {
+        const d = rec.data || {};
+        const classMatch =
+          (!d.classId && !d.className) ||
+          String(d.classId || "") === String(classId) ||
+          (className && String(d.className || "").trim().toLowerCase() === className.toLowerCase());
+        const sectionMatch =
+          !sectionId ||
+          !d.sectionId ||
+          String(d.sectionId) === String(sectionId);
+        if (!classMatch || !sectionMatch) return;
+
+        const pNum = Number(d.period || d.periodNumber) || 0;
+        if (!pNum) return;
+        const pMeta = periodByOrder.get(pNum);
+        const day = canonicalDay(d.day);
+        pushSlot({
+          id: `act-${rec._id || idx}`,
+          day,
+          periodId: pMeta?.id || `p-${pNum}`,
+          periodNumber: pNum,
+          periodLabel: pMeta?.label || `Period ${pNum}`,
+          startTime: String(d.startTime || pMeta?.startTime || "").trim(),
+          endTime: String(d.endTime || pMeta?.endTime || "").trim(),
+          subject: String(d.subjectName || d.subject || "Subject").trim(),
+          teacher: String(d.teacherName || d.teacher || "").trim(),
+          room: String(d.room || d.roomNo || "").trim(),
+          type: String(d.type || "class").trim(),
+          source: "active",
+        });
+      });
+
+      // Ensure periods covers highest periodNumber seen in slots
+      const maxSlotPeriod = normalizedSlots.reduce((m, s) => Math.max(m, s.periodNumber || 0), 0);
+      for (let num = canonicalPeriods.length + 1; num <= maxSlotPeriod; num += 1) {
+        canonicalPeriods.push({
+          id: `p-${num}`,
+          order: num,
+          label: `Period ${num}`,
+          startTime: "",
+          endTime: "",
+          isBreak: false,
+        });
+      }
+
+      // If there are slots on days not listed in workingDays, append them cleanly
+      const finalDays = [...workingDays];
+      normalizedSlots.forEach((s) => {
+        if (s.day && !finalDays.some((d) => d.toLowerCase() === s.day.toLowerCase())) {
+          finalDays.push(s.day);
+        }
+      });
+
+      const subjects = Array.from(new Set(normalizedSlots.map((s) => s.subject).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b)
+      );
+
+      const todayPeriods = normalizedSlots.filter(
+        (s) => s.day.toLowerCase() === todayDayName.toLowerCase()
+      ).length;
+
+      const classTeacher = String(classTeacherDoc?.teacher?.name || "").trim();
+
+      return res.json({
+        success: true,
+        data: {
+          student: studentProfile,
+          classTeacher,
+          configName,
+          workingDays: finalDays,
+          periods: normalizedSlots.length > 0 ? canonicalPeriods : [],
+          slots: normalizedSlots,
+          subjects,
+          summary: {
+            totalWeeklyPeriods: normalizedSlots.length,
+            todayDayName,
+            todayPeriods,
+            uniqueSubjects: subjects.length,
+            workingDaysCount: finalDays.length,
+          },
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: "Unable to load your class timetable",
+        error: error.message,
+      });
     }
   },
 };

@@ -1,5 +1,7 @@
+const mongoose = require("mongoose");
 const BehaviourResource = require("../model/behaviourResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const Student = require("../model/role/student.model");
 const ClassModel = require("../model/class.model");
 const SectionModel = require("../model/section.model");
 const HumanResource = require("../model/humanResource.model");
@@ -133,6 +135,291 @@ module.exports = {
   create: genericController.create("behaviour"),
   update: genericController.update("behaviour"),
   remove: genericController.remove("behaviour"),
+
+  getMyDashboard: async (req, res) => {
+    try {
+      const school = getSchoolId(req);
+      const userId = req.user?.id || req.user?._id;
+      if (!school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const admissionFilter =
+        roleUpper === "PARENT"
+          ? { school, parentUser: userId }
+          : { school, studentUser: userId };
+
+      let admission = userId
+        ? await StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
+        : null;
+
+      let studentDoc = null;
+      if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+        studentDoc = await Student.findById(userId)
+          .select("name email roll_number student_class")
+          .populate("student_class", "class_text class_num")
+          .lean()
+          .catch(() => null);
+        if (studentDoc) {
+          const fallbackOr = [];
+          if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+          if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+          if (fallbackOr.length > 0) {
+            admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+              .populate("class", "class_text class_num")
+              .lean()
+              .catch(() => null);
+          }
+        }
+      }
+
+      const studentIds = new Set(
+        [userId, admission?._id, admission?.studentUser, studentDoc?._id].filter(Boolean).map(String)
+      );
+      const studentName = admission
+        ? `${admission.firstName || ""} ${admission.lastName || ""}`.trim()
+        : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+      const className = String(admission?.class?.class_text || studentDoc?.student_class?.class_text || "").trim();
+      const section = String(admission?.section || "").trim();
+      const admissionNo = String(admission?.admissionNo || "").trim();
+      const rollNumber = String(admission?.rollNumber || studentDoc?.roll_number || "").trim();
+
+      const nowYear = new Date().getFullYear();
+      const defaultFrom = `${nowYear}-01-01`;
+      const defaultTo = `${nowYear}-12-31`;
+      const fromStr = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || "")) ? String(req.query.from) : defaultFrom;
+      const toStr = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to || "")) ? String(req.query.to) : defaultTo;
+
+      const fromDate = new Date(`${fromStr}T00:00:00.000Z`);
+      const toDate = new Date(`${toStr}T23:59:59.999Z`);
+
+      const [logs, categoryDocs] = await Promise.all([
+        BehaviourResource.find({
+          school,
+          resource: "quick-log",
+          createdAt: { $gte: fromDate, $lte: toDate },
+        })
+          .sort({ createdAt: -1 })
+          .limit(500)
+          .lean()
+          .catch(() => []),
+        BehaviourResource.find({ school, resource: "categories" }).lean().catch(() => []),
+      ]);
+
+      const groupById = new Map();
+      const groupByName = new Map();
+      categoryDocs.forEach((doc) => {
+        const d = doc.data || {};
+        const groupName = String(d.group || d.categoryGroup || d.parentGroup || "General").trim() || "General";
+        groupById.set(String(doc._id), groupName);
+        if (d.name) groupByName.set(String(d.name).trim().toLowerCase(), groupName);
+      });
+
+      const matchKeys = {
+        id: admission?._id ? String(admission._id) : "",
+        adm: admissionNo.toLowerCase(),
+        fullName: studentName.toLowerCase(),
+      };
+
+      const matchedLogs = logs.filter((log) => {
+        const d = log.data || {};
+        if (d.studentId && studentIds.has(String(d.studentId))) return true;
+        if (d.student && studentIds.has(String(d.student))) return true;
+        if (matchesEntryToStudent(d, matchKeys)) return true;
+        return false;
+      });
+
+      let positive = 0;
+      let negative = 0;
+      let netScore = 0;
+      const catAgg = new Map();
+
+      const recentEntries = matchedLogs.map((log) => {
+        const d = log.data || {};
+        const polarity = classifyEntryPolarity(d);
+        const score = getEntryPoints(d, polarity);
+        if (polarity === "positive") positive += 1;
+        else negative += 1;
+        netScore += score;
+
+        const tag = String(d.tag || d.category || d.name || "General").trim() || "General";
+        const group =
+          String(
+            d.group ||
+            d.categoryGroup ||
+            (d.categoryId ? groupById.get(String(d.categoryId)) : "") ||
+            groupByName.get(tag.toLowerCase()) ||
+            "General"
+          ).trim() || "General";
+
+        const aggKey = `${group.toLowerCase()}|${tag.toLowerCase()}|${polarity}`;
+        if (!catAgg.has(aggKey)) {
+          catAgg.set(aggKey, {
+            group,
+            tag,
+            type: polarity === "positive" ? "Positive" : "Negative",
+            entries: 0,
+            scoreSum: 0,
+          });
+        }
+        const bucket = catAgg.get(aggKey);
+        bucket.entries += 1;
+        bucket.scoreSum += score;
+
+        return {
+          _id: String(log._id),
+          date: d.date || log.createdAt,
+          group,
+          tag,
+          type: polarity === "positive" ? "Positive" : "Negative",
+          score,
+          by: String(d.teacherName || d.loggedBy || "Staff").trim() || "Staff",
+          note: String(d.note || d.remarks || "").trim(),
+        };
+      });
+
+      const byCategory = Array.from(catAgg.values()).sort(
+        (a, b) => b.entries - a.entries || Math.abs(b.scoreSum) - Math.abs(a.scoreSum)
+      );
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: studentName,
+            className,
+            section,
+            admissionNo,
+            rollNumber,
+          },
+          range: { from: fromStr, to: toStr },
+          summary: {
+            netScore,
+            positive,
+            negative,
+            totalEntries: recentEntries.length,
+          },
+          byCategory,
+          recentEntries,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load behaviour dashboard", error: error.message });
+    }
+  },
+
+  getMyTickets: async (req, res) => {
+    try {
+      const school = getSchoolId(req);
+      const userId = req.user?.id || req.user?._id;
+      if (!school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const admissionFilter =
+        roleUpper === "PARENT"
+          ? { school, parentUser: userId }
+          : { school, studentUser: userId };
+
+      let admission = userId
+        ? await StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
+        : null;
+
+      let studentDoc = null;
+      if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+        studentDoc = await Student.findById(userId)
+          .select("name email roll_number student_class")
+          .populate("student_class", "class_text class_num")
+          .lean()
+          .catch(() => null);
+        if (studentDoc) {
+          const fallbackOr = [];
+          if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+          if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+          if (fallbackOr.length > 0) {
+            admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+              .populate("class", "class_text class_num")
+              .lean()
+              .catch(() => null);
+          }
+        }
+      }
+
+      const studentIds = new Set(
+        [userId, admission?._id, admission?.studentUser, studentDoc?._id].filter(Boolean).map(String)
+      );
+      const studentName = admission
+        ? `${admission.firstName || ""} ${admission.lastName || ""}`.trim()
+        : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+      const className = String(admission?.class?.class_text || studentDoc?.student_class?.class_text || "").trim();
+      const section = String(admission?.section || "").trim();
+      const admissionNo = String(admission?.admissionNo || "").trim();
+
+      const allTickets = await BehaviourResource.find({
+        school,
+        resource: { $in: ["escalation-tickets", "my-escalations"] },
+      })
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean()
+        .catch(() => []);
+
+      const matchKeys = {
+        id: admission?._id ? String(admission._id) : "",
+        adm: admissionNo.toLowerCase(),
+        fullName: studentName.toLowerCase(),
+      };
+
+      const sharedTickets = allTickets
+        .filter((doc) => {
+          const d = doc.data || {};
+          const belongs =
+            (d.studentId && studentIds.has(String(d.studentId))) ||
+            (d.student && studentIds.has(String(d.student))) ||
+            matchesEntryToStudent(d, matchKeys);
+          if (!belongs) return false;
+          return Boolean(d.showToParent) || Boolean(d.sharedWithStudent);
+        })
+        .map((doc) => {
+          const d = doc.data || {};
+          const rawStatus = String(d.status || doc.status || "Open");
+          const status = rawStatus.toLowerCase() === "closed" || rawStatus.toLowerCase() === "resolved" ? "Closed" : "Open";
+          return {
+            _id: String(doc._id),
+            ticketNo: String(d.ticketNo || `TKT-${String(doc._id).slice(-4).toUpperCase()}`),
+            category: String(d.category || "Behaviour").trim() || "Behaviour",
+            message: String(d.message || d.note || "").trim(),
+            status,
+            raisedBy: String(d.raisedBy || d.teacherName || "School Staff").trim() || "School Staff",
+            escalationHeads: Array.isArray(d.escalationHeads) ? d.escalationHeads : [],
+            attachments: Array.isArray(d.attachments) ? d.attachments : [],
+            createdAt: doc.createdAt,
+            updatedAt: doc.updatedAt || doc.createdAt,
+          };
+        });
+
+      const closed = sharedTickets.filter((t) => t.status === "Closed").length;
+      const summary = {
+        total: sharedTickets.length,
+        open: sharedTickets.length - closed,
+        closed,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: studentName,
+            className,
+            section,
+            admissionNo,
+          },
+          summary,
+          tickets: sharedTickets,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load behaviour tickets", error: error.message });
+    }
+  },
 
   getDashboard: async (req, res) => {
     try {

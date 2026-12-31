@@ -1,6 +1,9 @@
 const mongoose = require("mongoose");
 const Communication = require("../model/communication.model");
 const CommunicationSmsTemplate = require("../model/communicationSmsTemplate.model");
+const Notice = require("../model/notice.model");
+const ChatTicket = require("../model/chatTicket.model");
+const WebsiteConfigurationResource = require("../model/websiteConfigurationResource.model");
 const SchoolEvent = require("../model/event.model");
 const { ExamSchedule } = require("../model/exam/exam.models");
 const MasterConfiguration = require("../model/masterConfiguration.model");
@@ -31,6 +34,88 @@ const {
 const EMAIL_MAX_FILES = 5;
 const EMAIL_MAX_TOTAL_BYTES = 7 * 1024 * 1024;
 const EVENT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const CHAT_SUPPORT_CATEGORIES = ["General", "Academic", "Fee", "Technical", "Other"];
+
+const resolveStudentChatContext = async (req) => {
+  const school = getSchoolId(req);
+  const userId = req.user?.id || req.user?._id;
+  const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+  const admissionFilter =
+    roleUpper === "PARENT"
+      ? { school, parentUser: userId }
+      : { school, studentUser: userId };
+
+  let admission = school && userId
+    ? await StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
+    : null;
+
+  let studentDoc = null;
+  if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+    studentDoc = await Student.findById(userId)
+      .select("name email roll_number student_class")
+      .populate("student_class", "class_text class_num")
+      .lean()
+      .catch(() => null);
+    if (studentDoc && school) {
+      const fallbackOr = [];
+      if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+      if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+      if (fallbackOr.length > 0) {
+        admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+          .populate("class", "class_text class_num")
+          .lean()
+          .catch(() => null);
+      }
+    }
+  }
+
+  const studentIds = [...new Set([userId, admission?._id, admission?.studentUser, studentDoc?._id].filter(Boolean).map(String))]
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const studentName = admission
+    ? `${admission.firstName || ""} ${admission.lastName || ""}`.trim()
+    : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+
+  return {
+    school,
+    userId,
+    roleUpper,
+    studentIds,
+    primaryStudentId: admission?._id || studentDoc?._id || (mongoose.Types.ObjectId.isValid(userId) ? userId : null),
+    studentName,
+    className: String(admission?.class?.class_text || studentDoc?.student_class?.class_text || "").trim(),
+    section: String(admission?.section || "").trim(),
+    admissionNo: String(admission?.admissionNo || "").trim(),
+  };
+};
+
+const buildChatTicketNumber = () => {
+  const now = new Date();
+  const y = String(now.getFullYear()).slice(-2);
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `CHAT-${y}${m}${d}-${rand}`;
+};
+
+const buildStudentTicketScopeFilter = (ctx) => {
+  const filter = { school: ctx.school };
+  if (ctx.roleUpper === "STUDENT" || ctx.roleUpper === "PARENT") {
+    const or = [];
+    if (ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId)) {
+      or.push({ createdBy: new mongoose.Types.ObjectId(ctx.userId) });
+    }
+    if (ctx.studentIds.length > 0) {
+      or.push({ studentId: { $in: ctx.studentIds } });
+    }
+    if (ctx.admissionNo) {
+      or.push({ admissionNo: ctx.admissionNo });
+    }
+    filter.$or = or.length > 0 ? or : [{ _id: null }];
+  }
+  return filter;
+};
 const HOME_CONTENT_OPTIONS = {
   contentTypes: ["Image", "Video"],
   placements: ["Slider", "Banner", "Featured"],
@@ -1445,6 +1530,1036 @@ module.exports = {
       return res.json({ success: true, data });
     } catch (error) {
       return res.status(error.statusCode || 500).json({ success: false, message: error.message || "Unable to search circulars" });
+    }
+  },
+
+  myNotifications: async (req, res) => {
+    try {
+      const school = getSchoolId(req);
+      const userId = req.user?.id || req.user?._id;
+      if (!school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const admissionFilter =
+        roleUpper === "PARENT"
+          ? { school, parentUser: userId }
+          : { school, studentUser: userId };
+
+      let admission = userId
+        ? await StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
+        : null;
+
+      let studentDoc = null;
+      if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+        studentDoc = await Student.findById(userId)
+          .select("name email roll_number student_class")
+          .populate("student_class", "class_text class_num")
+          .lean()
+          .catch(() => null);
+        if (studentDoc) {
+          const fallbackOr = [];
+          if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+          if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+          if (fallbackOr.length > 0) {
+            admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+              .populate("class", "class_text class_num")
+              .lean()
+              .catch(() => null);
+          }
+        }
+      }
+
+      const studentIds = new Set(
+        [userId, admission?._id, admission?.studentUser, studentDoc?._id]
+          .filter(Boolean)
+          .map(String)
+      );
+      const classId = admission?.class?._id ? String(admission.class._id) : studentDoc?.student_class?._id ? String(studentDoc.student_class._id) : "";
+      const className = String(admission?.class?.class_text || studentDoc?.student_class?.class_text || "").trim();
+      const classNameLower = className.toLowerCase();
+      const section = String(admission?.section || "").trim();
+      const sectionLower = section.toLowerCase();
+      const admissionNo = String(admission?.admissionNo || "").trim();
+      const admissionNoLower = admissionNo.toLowerCase();
+      const studentName = admission
+        ? `${admission.firstName || ""} ${admission.lastName || ""}`.trim()
+        : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+
+      const [circularDocs, noticeDocs, directDocs, groupDocs, popupDocs] = await Promise.all([
+        Communication.find({ school, resource: "circular", status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).limit(200).lean().catch(() => []),
+        Notice.find({ school, audience: "student" }).sort({ date: -1, _id: -1 }).limit(200).lean().catch(() => []),
+        Communication.find({ school, resource: "particular-student", status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).limit(100).lean().catch(() => []),
+        Communication.find({ school, resource: "group-message", status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).limit(100).lean().catch(() => []),
+        Communication.find({ school, resource: "popups", status: { $ne: "Inactive" } }).sort({ createdAt: -1 }).limit(50).lean().catch(() => []),
+      ]);
+
+      const cleanList = (arr) =>
+        (Array.isArray(arr) ? arr : [])
+          .map((v) => String(v || "").trim())
+          .filter((v) => v && v.toLowerCase() !== "all");
+
+      const matchesClassSection = (entryClassIds, entryClassNames, entrySectionNames) => {
+        const cIds = cleanList(entryClassIds);
+        const cNames = cleanList(entryClassNames);
+        const sNames = cleanList(entrySectionNames);
+
+        if (cIds.length > 0 || cNames.length > 0) {
+          if (classId || classNameLower) {
+            const matchedClass =
+              (classId && cIds.includes(classId)) ||
+              (classNameLower && cNames.some((n) => n.toLowerCase() === classNameLower));
+            if (!matchedClass) return false;
+          }
+        }
+        if (sNames.length > 0 && sectionLower) {
+          const matchedSection = sNames.some((n) => n.toLowerCase() === sectionLower);
+          if (!matchedSection) return false;
+        }
+        return true;
+      };
+
+      const items = [];
+
+      // 1. Circulars
+      circularDocs.forEach((record) => {
+        const d = record.data || {};
+        const aud = String(d.audience || "student").toLowerCase();
+        const st = String(d.status || record.status || "Active");
+        if (aud === "staff" || st !== "Active") return;
+        const cIds = Array.isArray(d.classIds) ? d.classIds : d.classId ? [d.classId] : [];
+        const cNames = Array.isArray(d.classNames) ? d.classNames : d.className ? [d.className] : [];
+        const sNames = Array.isArray(d.sectionNames) ? d.sectionNames : d.section ? [d.section] : [];
+        if (!matchesClassSection(cIds, cNames, sNames)) return;
+
+        items.push({
+          _id: `circular-${record._id}`,
+          sourceId: String(record._id),
+          category: "circular",
+          categoryLabel: "Circular",
+          title: String(d.title || d.subject || "School Circular").trim(),
+          message: String(d.message || d.description || "").trim(),
+          fromDate: d.fromDate || "",
+          toDate: d.toDate || "",
+          attachmentUrl: String(d.attachmentUrl || "").trim(),
+          classNames: cleanList(cNames),
+          sectionNames: cleanList(sNames),
+          date: d.fromDate || record.createdAt,
+          createdAt: record.createdAt,
+        });
+      });
+
+      // 2. Notices
+      noticeDocs.forEach((n) => {
+        const cIds = Array.isArray(n.classIds) ? n.classIds.map(String) : [];
+        const cNames = Array.isArray(n.classNames) ? n.classNames : [];
+        const sNames = Array.isArray(n.sectionNames) ? n.sectionNames : [];
+        if (!matchesClassSection(cIds, cNames, sNames)) return;
+
+        items.push({
+          _id: `notice-${n._id}`,
+          sourceId: String(n._id),
+          category: "notice",
+          categoryLabel: "Notice",
+          title: String(n.title || "School Notice").trim(),
+          message: String(n.message || "").trim(),
+          fromDate: n.date || "",
+          toDate: "",
+          attachmentUrl: "",
+          classNames: cleanList(cNames),
+          sectionNames: cleanList(sNames),
+          date: n.date || new Date(),
+          createdAt: n.date || new Date(),
+        });
+      });
+
+      // 3. Direct Messages (particular-student)
+      directDocs.forEach((record) => {
+        const d = record.data || {};
+        const matchTokens = new Set();
+        if (d.studentId) matchTokens.add(String(d.studentId));
+        if (Array.isArray(d.studentIds)) d.studentIds.forEach((id) => matchTokens.add(String(id)));
+        if (Array.isArray(d.students)) {
+          d.students.forEach((s) => {
+            if (typeof s === "string") matchTokens.add(s);
+            else if (s && typeof s === "object") {
+              if (s._id) matchTokens.add(String(s._id));
+              if (s.id) matchTokens.add(String(s.id));
+              if (s.studentId) matchTokens.add(String(s.studentId));
+              if (s.admissionNo) matchTokens.add(String(s.admissionNo).toLowerCase());
+            }
+          });
+        }
+        if (Array.isArray(d.recipients)) {
+          d.recipients.forEach((r) => {
+            if (typeof r === "string") matchTokens.add(r);
+            else if (r && typeof r === "object") {
+              if (r._id) matchTokens.add(String(r._id));
+              if (r.id) matchTokens.add(String(r.id));
+              if (r.studentId) matchTokens.add(String(r.studentId));
+              if (r.admissionNo) matchTokens.add(String(r.admissionNo).toLowerCase());
+            }
+          });
+        }
+        const matched =
+          [...studentIds].some((id) => matchTokens.has(id)) ||
+          (admissionNoLower && matchTokens.has(admissionNoLower));
+        if (!matched) return;
+
+        items.push({
+          _id: `direct-${record._id}`,
+          sourceId: String(record._id),
+          category: "direct",
+          categoryLabel: "Direct Message",
+          title: String(d.title || d.subject || "Personal Notification").trim(),
+          message: String(d.message || d.text || "").trim(),
+          fromDate: "",
+          toDate: "",
+          attachmentUrl: String(d.attachmentUrl || "").trim(),
+          classNames: [],
+          sectionNames: [],
+          date: record.createdAt,
+          createdAt: record.createdAt,
+        });
+      });
+
+      // 4. Group Messages
+      groupDocs.forEach((record) => {
+        const d = record.data || {};
+        const roleTokens = [
+          ...(Array.isArray(d.roles) ? d.roles : []),
+          ...(Array.isArray(d.roleKeys) ? d.roleKeys : []),
+          ...(Array.isArray(d.audience) ? d.audience : d.audience ? [d.audience] : []),
+          ...(d.role ? [d.role] : []),
+        ].map((r) => String(r || "").toLowerCase().trim()).filter(Boolean);
+
+        const isForStudentOrParent =
+          roleTokens.length === 0 ||
+          roleTokens.some((r) => ["student", "students", "parent", "parents", "all"].includes(r));
+        if (!isForStudentOrParent) return;
+
+        const cIds = Array.isArray(d.classIds) ? d.classIds : d.classId ? [d.classId] : [];
+        const cNames = Array.isArray(d.classNames) ? d.classNames : d.className ? [d.className] : [];
+        const sNames = Array.isArray(d.sectionNames) ? d.sectionNames : d.section ? [d.section] : [];
+        if (!matchesClassSection(cIds, cNames, sNames)) return;
+
+        items.push({
+          _id: `group-${record._id}`,
+          sourceId: String(record._id),
+          category: "group",
+          categoryLabel: "Group Message",
+          title: String(d.title || d.subject || "School Broadcast").trim(),
+          message: String(d.message || d.text || "").trim(),
+          fromDate: "",
+          toDate: "",
+          attachmentUrl: String(d.attachmentUrl || "").trim(),
+          classNames: cleanList(cNames),
+          sectionNames: cleanList(sNames),
+          date: record.createdAt,
+          createdAt: record.createdAt,
+        });
+      });
+
+      // 5. Announcements / Popups
+      popupDocs.forEach((record) => {
+        const d = record.data || {};
+        const target = String(d.target || d.audience || "All").toLowerCase();
+        if (!["all", "student", "students", "parent", "parents"].includes(target)) return;
+
+        items.push({
+          _id: `announcement-${record._id}`,
+          sourceId: String(record._id),
+          category: "announcement",
+          categoryLabel: "Announcement",
+          title: String(d.title || d.heading || "School Announcement").trim(),
+          message: String(d.description || d.message || d.content || "").trim(),
+          fromDate: d.fromDate || d.startDate || "",
+          toDate: d.toDate || d.endDate || "",
+          attachmentUrl: String(d.imageUrl || d.attachmentUrl || d.link || "").trim(),
+          classNames: [],
+          sectionNames: [],
+          date: d.fromDate || d.startDate || record.createdAt,
+          createdAt: record.createdAt,
+        });
+      });
+
+      items.sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
+
+      const summary = {
+        total: items.length,
+        circulars: items.filter((i) => i.category === "circular").length,
+        notices: items.filter((i) => i.category === "notice" || i.category === "direct" || i.category === "group").length,
+        direct: items.filter((i) => i.category === "direct").length,
+        group: items.filter((i) => i.category === "group").length,
+        announcements: items.filter((i) => i.category === "announcement").length,
+        withAttachments: items.filter((i) => Boolean(i.attachmentUrl)).length,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: studentName,
+            className,
+            section,
+            admissionNo,
+          },
+          summary,
+          items,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load notifications", error: error.message });
+    }
+  },
+
+  listMyChatTickets: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const filter = buildStudentTicketScopeFilter(ctx);
+      const tickets = await ChatTicket.find(filter).sort({ updatedAt: -1, createdAt: -1 }).limit(200).lean();
+
+      const summary = {
+        total: tickets.length,
+        open: tickets.filter((t) => t.status === "Open" && !t.assignedTo).length,
+        assigned: tickets.filter((t) => t.status === "In Progress" || (t.status === "Open" && Boolean(t.assignedTo))).length,
+        closed: tickets.filter((t) => t.status === "Resolved" || t.status === "Closed").length,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.studentName,
+            className: ctx.className,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          categories: CHAT_SUPPORT_CATEGORIES,
+          summary,
+          tickets,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load chat support tickets", error: error.message });
+    }
+  },
+
+  createMyChatTicket: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const subject = String(req.body?.subject || "").trim();
+      if (!subject) return res.status(400).json({ success: false, message: "Subject is required." });
+      if (subject.length > 200) return res.status(400).json({ success: false, message: "Subject cannot exceed 200 characters." });
+
+      const rawCat = String(req.body?.category || "General").trim();
+      const matchedCat = CHAT_SUPPORT_CATEGORIES.find((c) => c.toLowerCase() === rawCat.toLowerCase()) || "General";
+      const initialMsg = String(req.body?.message || "").trim();
+
+      const messages = initialMsg
+        ? [
+            {
+              senderId: ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId) ? ctx.userId : undefined,
+              senderName: ctx.studentName,
+              senderRole: ctx.roleUpper || "STUDENT",
+              text: initialMsg.slice(0, 2000),
+              createdAt: new Date(),
+            },
+          ]
+        : [];
+
+      const ticket = await ChatTicket.create({
+        school: ctx.school,
+        ticketNumber: buildChatTicketNumber(),
+        subject,
+        category: matchedCat,
+        student: ctx.studentName,
+        studentId: ctx.primaryStudentId,
+        createdBy: ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId) ? ctx.userId : undefined,
+        admissionNo: ctx.admissionNo,
+        grade: ctx.className,
+        section: ctx.section,
+        assignedTo: "",
+        status: "Open",
+        messages,
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: ticket,
+        message: "Chat created successfully.",
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to create chat", error: error.message });
+    }
+  },
+
+  getMyChatTicket: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: "Invalid chat ticket id." });
+      }
+
+      const scope = buildStudentTicketScopeFilter(ctx);
+      const ticket = await ChatTicket.findOne({ _id: req.params.id, ...scope }).lean();
+      if (!ticket) return res.status(404).json({ success: false, message: "Chat ticket not found." });
+
+      return res.json({ success: true, data: ticket });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load chat ticket", error: error.message });
+    }
+  },
+
+  sendMyChatMessage: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: "Invalid chat ticket id." });
+      }
+
+      const text = String(req.body?.text || req.body?.message || "").trim();
+      if (!text) return res.status(400).json({ success: false, message: "Message text is required." });
+      if (text.length > 2000) return res.status(400).json({ success: false, message: "Message cannot exceed 2,000 characters." });
+
+      const scope = buildStudentTicketScopeFilter(ctx);
+      const ticket = await ChatTicket.findOne({ _id: req.params.id, ...scope });
+      if (!ticket) return res.status(404).json({ success: false, message: "Chat ticket not found." });
+
+      const senderName =
+        ctx.roleUpper === "STUDENT" || ctx.roleUpper === "PARENT"
+          ? ctx.studentName
+          : req.user?.name || req.user?.owner_name || "Support Staff";
+
+      ticket.messages.push({
+        senderId: ctx.userId && mongoose.Types.ObjectId.isValid(ctx.userId) ? ctx.userId : undefined,
+        senderName,
+        senderRole: ctx.roleUpper || "STUDENT",
+        text,
+        createdAt: new Date(),
+      });
+
+      if (ticket.status === "Closed" || ticket.status === "Resolved") {
+        ticket.status = "Open";
+        ticket.reopened = true;
+      }
+
+      await ticket.save();
+      return res.json({ success: true, data: ticket, message: "Message sent." });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to send message", error: error.message });
+    }
+  },
+
+  updateMyChatTicketStatus: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: "Invalid chat ticket id." });
+      }
+
+      const scope = buildStudentTicketScopeFilter(ctx);
+      const ticket = await ChatTicket.findOne({ _id: req.params.id, ...scope });
+      if (!ticket) return res.status(404).json({ success: false, message: "Chat ticket not found." });
+
+      const requestedStatus = req.body?.status ? String(req.body.status).trim() : "";
+      if (requestedStatus) {
+        if (!["Open", "Closed"].includes(requestedStatus)) {
+          return res.status(400).json({ success: false, message: "Status must be Open or Closed." });
+        }
+        if (requestedStatus === "Open" && (ticket.status === "Closed" || ticket.status === "Resolved")) {
+          ticket.reopened = true;
+        }
+        ticket.status = requestedStatus;
+      }
+
+      if (req.body?.rating !== undefined && req.body?.rating !== null && req.body?.rating !== "") {
+        const rating = Number(req.body.rating);
+        if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+          return res.status(400).json({ success: false, message: "Rating must be between 1 and 5." });
+        }
+        ticket.rating = Math.round(rating);
+      }
+
+      await ticket.save();
+      return res.json({ success: true, data: ticket, message: "Chat updated." });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to update chat status", error: error.message });
+    }
+  },
+
+  myEvents: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const [commEvents, schoolEvents] = await Promise.all([
+        Communication.find({ school: ctx.school, resource: "events", status: { $ne: "Inactive" } })
+          .sort({ "data.fromDate": 1, createdAt: -1 })
+          .limit(200)
+          .lean()
+          .catch(() => []),
+        SchoolEvent.find({ school: ctx.school, status: { $ne: "cancelled" }, isPublic: { $ne: false } })
+          .sort({ date: 1, createdAt: -1 })
+          .limit(200)
+          .lean()
+          .catch(() => []),
+      ]);
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const parseMidnight = (val) => {
+        if (!val) return null;
+        if (val instanceof Date && !Number.isNaN(val.getTime())) {
+          const d = new Date(val);
+          d.setHours(0, 0, 0, 0);
+          return d;
+        }
+        const s = String(val).trim().slice(0, 10);
+        const parts = s.split("-").map(Number);
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          return new Date(parts[0], parts[1] - 1, parts[2]);
+        }
+        const dt = new Date(val);
+        if (Number.isNaN(dt.getTime())) return null;
+        dt.setHours(0, 0, 0, 0);
+        return dt;
+      };
+
+      const computePhase = (fromVal, toVal) => {
+        const from = parseMidnight(fromVal);
+        const to = parseMidnight(toVal) || from;
+        if (!from) return { phase: "upcoming", daysUntil: null, noOfDays: 1 };
+        const noOfDays = to && to >= from ? Math.floor((to - from) / 86400000) + 1 : 1;
+        if (today < from) {
+          return { phase: "upcoming", daysUntil: Math.round((from - today) / 86400000), noOfDays };
+        }
+        if (to && today > to) {
+          return { phase: "past", daysUntil: -Math.round((today - to) / 86400000), noOfDays };
+        }
+        return { phase: "ongoing", daysUntil: 0, noOfDays };
+      };
+
+      const ownIdStrings = new Set([ctx.userId, ...ctx.studentIds].filter(Boolean).map(String));
+      const extractRsvp = (attendees) => {
+        const list = Array.isArray(attendees) ? attendees : [];
+        const mine = list.find((a) => a && a.userId && ownIdStrings.has(String(a.userId)));
+        const count = list.filter((a) => a && ["going", "interested"].includes(String(a.rsvpStatus || "").toLowerCase())).length;
+        return { myRsvp: mine ? String(mine.rsvpStatus || "").toLowerCase() : "", attendeeCount: count };
+      };
+
+      const items = [];
+
+      commEvents.forEach((rec) => {
+        const d = rec.data || {};
+        const st = String(d.status || rec.status || "Active");
+        if (st === "Inactive") return;
+        const fromDate = d.fromDate || d.date || rec.createdAt;
+        const toDate = d.toDate || d.endDate || fromDate;
+        const { phase, daysUntil, noOfDays } = computePhase(fromDate, toDate);
+        const { myRsvp, attendeeCount } = extractRsvp(d.attendees);
+        items.push({
+          _id: `communication-${rec._id}`,
+          source: "communication",
+          sourceId: String(rec._id),
+          title: String(d.eventName || d.title || "School Event").trim(),
+          description: String(d.description || d.details || d.message || "").trim(),
+          category: String(d.category || "school").trim().toLowerCase(),
+          location: String(d.location || d.venue || "").trim(),
+          time: String(d.time || d.eventTime || "").trim(),
+          organizer: String(d.organizer || d.organizedBy || "").trim(),
+          fromDate,
+          toDate,
+          noOfDays: Number(d.noOfDays) || noOfDays,
+          image: String(d.eventImage || d.imageUrl || d.image || "").trim(),
+          phase,
+          daysUntil,
+          myRsvp,
+          attendeeCount,
+          createdAt: rec.createdAt,
+        });
+      });
+
+      schoolEvents.forEach((ev) => {
+        const fromDate = ev.date || ev.createdAt;
+        const toDate = ev.endDate || fromDate;
+        const { phase, daysUntil, noOfDays } = computePhase(fromDate, toDate);
+        const { myRsvp, attendeeCount } = extractRsvp(ev.attendees);
+        items.push({
+          _id: `event-${ev._id}`,
+          source: "event",
+          sourceId: String(ev._id),
+          title: String(ev.title || "School Event").trim(),
+          description: String(ev.description || "").trim(),
+          category: String(ev.category || "other").trim().toLowerCase(),
+          location: String(ev.location || "").trim(),
+          time: String(ev.time || "").trim(),
+          organizer: String(ev.organizer?.name || "").trim(),
+          fromDate,
+          toDate,
+          noOfDays,
+          image: String(ev.image || "").trim(),
+          phase,
+          daysUntil,
+          myRsvp,
+          attendeeCount,
+          createdAt: ev.createdAt,
+        });
+      });
+
+      const phaseOrder = { ongoing: 0, upcoming: 1, past: 2 };
+      items.sort((a, b) => {
+        const pa = phaseOrder[a.phase] ?? 3;
+        const pb = phaseOrder[b.phase] ?? 3;
+        if (pa !== pb) return pa - pb;
+        const ta = new Date(a.fromDate || 0).getTime();
+        const tb = new Date(b.fromDate || 0).getTime();
+        return a.phase === "past" ? tb - ta : ta - tb;
+      });
+
+      const categories = [...new Set(items.map((i) => i.category).filter(Boolean))];
+      const summary = {
+        total: items.length,
+        ongoing: items.filter((i) => i.phase === "ongoing").length,
+        upcoming: items.filter((i) => i.phase === "upcoming").length,
+        past: items.filter((i) => i.phase === "past").length,
+        going: items.filter((i) => i.myRsvp === "going" || i.myRsvp === "interested").length,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.studentName,
+            className: ctx.className,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          summary,
+          categories,
+          events: items,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load school events", error: error.message });
+    }
+  },
+
+  rsvpMyEvent: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const source = String(req.params.source || "").toLowerCase();
+      const id = req.params.id;
+      const rsvpStatus = String(req.body?.rsvpStatus || "").toLowerCase();
+
+      if (!["event", "communication"].includes(source)) {
+        return res.status(400).json({ success: false, message: "Invalid event source." });
+      }
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ success: false, message: "Invalid event ID." });
+      }
+      if (!["going", "interested", "not_going"].includes(rsvpStatus)) {
+        return res.status(400).json({ success: false, message: "Invalid RSVP status." });
+      }
+
+      const uid = String(ctx.userId || ctx.primaryStudentId || "");
+      const upsertAttendee = (list = []) => {
+        const next = Array.isArray(list) ? [...list] : [];
+        const idx = next.findIndex((a) => a && String(a.userId || "") === uid);
+        const entry = {
+          userId: mongoose.Types.ObjectId.isValid(uid) ? new mongoose.Types.ObjectId(uid) : undefined,
+          name: ctx.studentName,
+          rsvpStatus,
+          respondedAt: new Date(),
+        };
+        if (idx >= 0) next[idx] = { ...next[idx], ...entry };
+        else next.push(entry);
+        return next;
+      };
+
+      if (source === "event") {
+        const ev = await SchoolEvent.findOne({ _id: id, school: ctx.school });
+        if (!ev) return res.status(404).json({ success: false, message: "Event not found." });
+        ev.attendees = upsertAttendee(ev.attendees);
+        await ev.save();
+        const attendeeCount = ev.attendees.filter((a) => ["going", "interested"].includes(String(a.rsvpStatus || "").toLowerCase())).length;
+        return res.json({ success: true, data: { myRsvp: rsvpStatus, attendeeCount }, message: "RSVP updated successfully." });
+      }
+
+      const record = await Communication.findOne({ _id: id, school: ctx.school, resource: "events" });
+      if (!record) return res.status(404).json({ success: false, message: "Event not found." });
+      const data = record.data || {};
+      const nextAttendees = upsertAttendee(data.attendees);
+      record.data = { ...data, attendees: nextAttendees };
+      record.markModified("data");
+      await record.save();
+      const attendeeCount = nextAttendees.filter((a) => ["going", "interested"].includes(String(a.rsvpStatus || "").toLowerCase())).length;
+      return res.json({ success: true, data: { myRsvp: rsvpStatus, attendeeCount }, message: "RSVP updated successfully." });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to update RSVP", error: error.message });
+    }
+  },
+
+  myHolidays: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const [commHolidays, eventHolidays] = await Promise.all([
+        Communication.find({ school: ctx.school, resource: "holidays", status: { $ne: "Inactive" } })
+          .sort({ "data.fromDate": 1, createdAt: -1 })
+          .limit(200)
+          .lean()
+          .catch(() => []),
+        SchoolEvent.find({ school: ctx.school, category: "holiday", status: { $ne: "cancelled" }, isPublic: { $ne: false } })
+          .sort({ date: 1, createdAt: -1 })
+          .limit(100)
+          .lean()
+          .catch(() => []),
+      ]);
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      const parseMidnight = (val) => {
+        if (!val) return null;
+        if (val instanceof Date && !Number.isNaN(val.getTime())) {
+          const d = new Date(val);
+          d.setHours(0, 0, 0, 0);
+          return d;
+        }
+        const s = String(val).trim().slice(0, 10);
+        const parts = s.split("-").map(Number);
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          return new Date(parts[0], parts[1] - 1, parts[2]);
+        }
+        const dt = new Date(val);
+        if (Number.isNaN(dt.getTime())) return null;
+        dt.setHours(0, 0, 0, 0);
+        return dt;
+      };
+
+      const buildItem = ({ _id, source, title, description, fromVal, toVal, explicitDays }) => {
+        const from = parseMidnight(fromVal);
+        const to = parseMidnight(toVal) || from;
+        if (!from) return null;
+        const computedDays = to && to >= from ? Math.floor((to - from) / 86400000) + 1 : 1;
+        const noOfDays = Number(explicitDays) > 0 ? Number(explicitDays) : computedDays;
+
+        let phase = "upcoming";
+        let daysUntil = Math.round((from - today) / 86400000);
+        if (today < from) {
+          phase = "upcoming";
+        } else if (to && today > to) {
+          phase = "past";
+          daysUntil = -Math.round((today - to) / 86400000);
+        } else {
+          phase = "ongoing";
+          daysUntil = 0;
+        }
+
+        const monthKey = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}`;
+        const monthLabel = from.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+
+        return {
+          _id,
+          source,
+          title: String(title || "School Holiday").trim(),
+          description: String(description || "").trim(),
+          fromDate: from.toISOString(),
+          toDate: (to || from).toISOString(),
+          noOfDays,
+          phase,
+          daysUntil,
+          monthKey,
+          monthLabel,
+        };
+      };
+
+      const holidays = [];
+
+      commHolidays.forEach((rec) => {
+        const d = rec.data || {};
+        const st = String(d.status || rec.status || "Active");
+        if (st === "Inactive") return;
+        const item = buildItem({
+          _id: `holiday-${rec._id}`,
+          source: "communication",
+          title: d.holidayName || d.title || d.name || "School Holiday",
+          description: d.description || "",
+          fromVal: d.fromDate || d.date,
+          toVal: d.toDate || d.fromDate || d.date,
+          explicitDays: d.noOfDays,
+        });
+        if (item) holidays.push(item);
+      });
+
+      eventHolidays.forEach((ev) => {
+        const item = buildItem({
+          _id: `event-${ev._id}`,
+          source: "event",
+          title: ev.title || "Holiday",
+          description: ev.description || "",
+          fromVal: ev.date,
+          toVal: ev.endDate || ev.date,
+          explicitDays: 0,
+        });
+        if (item) holidays.push(item);
+      });
+
+      holidays.sort((a, b) => new Date(a.fromDate).getTime() - new Date(b.fromDate).getTime());
+
+      const monthMap = new Map();
+      holidays.forEach((h) => {
+        if (!monthMap.has(h.monthKey)) {
+          monthMap.set(h.monthKey, { key: h.monthKey, label: h.monthLabel });
+        }
+      });
+      const months = Array.from(monthMap.values());
+
+      const nextHoliday = holidays.find((h) => h.phase === "ongoing" || h.phase === "upcoming") || null;
+      const summary = {
+        total: holidays.length,
+        upcoming: holidays.filter((h) => h.phase === "upcoming").length,
+        ongoing: holidays.filter((h) => h.phase === "ongoing").length,
+        past: holidays.filter((h) => h.phase === "past").length,
+        totalDays: holidays.reduce((sum, h) => sum + (Number(h.noOfDays) || 1), 0),
+        nextHoliday,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.studentName,
+            className: ctx.className,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          summary,
+          months,
+          holidays,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load holidays", error: error.message });
+    }
+  },
+
+  myGallery: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const [commDocs, webDocs] = await Promise.all([
+        Communication.find({ school: ctx.school, resource: "gallery", status: { $ne: "Inactive" } })
+          .sort({ createdAt: -1 })
+          .limit(300)
+          .lean()
+          .catch(() => []),
+        WebsiteConfigurationResource.find({ school: ctx.school, resource: "gallery", status: { $ne: "Inactive" } })
+          .sort({ createdAt: -1 })
+          .limit(300)
+          .lean()
+          .catch(() => []),
+      ]);
+
+      const seenUrls = new Set();
+      const photos = [];
+
+      const pushPhoto = ({ id, source, url, title, fileName, album, description, createdAt }) => {
+        const cleanUrl = String(url || "").trim();
+        if (!cleanUrl || seenUrls.has(cleanUrl)) return;
+        seenUrls.add(cleanUrl);
+        photos.push({
+          _id: id,
+          source,
+          imageUrl: cleanUrl,
+          title: String(title || fileName || "School Photo").trim(),
+          fileName: String(fileName || "").trim(),
+          album: String(album || "General").trim() || "General",
+          description: String(description || "").trim(),
+          createdAt: createdAt || new Date(),
+        });
+      };
+
+      const expandDoc = (doc, source) => {
+        const d = doc.data || {};
+        const st = String(d.status || doc.status || "Active");
+        if (st === "Inactive") return;
+        const baseAlbum = d.album || d.category || d.folder || d.eventName || "General";
+        const baseTitle = d.title || d.caption || d.name || d.fileName || "School Photo";
+        const baseDesc = d.description || "";
+        const singleUrl = d.imageUrl || d.image || d.url || d.photoUrl || "";
+        if (singleUrl) {
+          pushPhoto({
+            id: `${source}-${doc._id}`,
+            source,
+            url: singleUrl,
+            title: baseTitle,
+            fileName: d.fileName || "",
+            album: baseAlbum,
+            description: baseDesc,
+            createdAt: doc.createdAt,
+          });
+        }
+        if (Array.isArray(d.images)) {
+          d.images.forEach((img, idx) => {
+            const imgUrl = typeof img === "string" ? img : img?.url || img?.imageUrl || img?.image || "";
+            if (!imgUrl) return;
+            pushPhoto({
+              id: `${source}-${doc._id}-${idx}`,
+              source,
+              url: imgUrl,
+              title: (typeof img === "object" && (img.title || img.caption || img.fileName)) || baseTitle,
+              fileName: (typeof img === "object" && img.fileName) || d.fileName || "",
+              album: baseAlbum,
+              description: baseDesc,
+              createdAt: doc.createdAt,
+            });
+          });
+        }
+      };
+
+      commDocs.forEach((doc) => expandDoc(doc, "communication"));
+      webDocs.forEach((doc) => expandDoc(doc, "website"));
+
+      photos.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+      const now = new Date();
+      const thisMonthCount = photos.filter((p) => {
+        const dt = new Date(p.createdAt);
+        return !Number.isNaN(dt.getTime()) && dt.getMonth() === now.getMonth() && dt.getFullYear() === now.getFullYear();
+      }).length;
+      const albums = [...new Set(photos.map((p) => p.album).filter(Boolean))];
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.studentName,
+            className: ctx.className,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          summary: {
+            total: photos.length,
+            albumsCount: albums.length,
+            thisMonthCount,
+            latestUploadAt: photos[0]?.createdAt || null,
+          },
+          albums,
+          photos,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load school gallery", error: error.message });
+    }
+  },
+
+  myAcademicCalendar: async (req, res) => {
+    try {
+      const ctx = await resolveStudentChatContext(req);
+      if (!ctx.school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const activeCommFilter = {
+        school: ctx.school,
+        resource: { $in: ["academic-calendar", "events", "holidays"] },
+        $or: [
+          { "data.status": "Active" },
+          { status: "Active", "data.status": { $in: [null, ""] } },
+        ],
+      };
+
+      const [calendarRecords, schoolEvents, examSchedules] = await Promise.all([
+        Communication.find(activeCommFilter).select("_id resource data status").lean().catch(() => []),
+        SchoolEvent.find({ school: ctx.school, status: { $ne: "cancelled" }, isPublic: { $ne: false } })
+          .select("_id title description date endDate time location category status")
+          .lean()
+          .catch(() => []),
+        ExamSchedule.find({ school: ctx.school, status: { $ne: "Inactive" } })
+          .select("_id examName className section session startDate endDate subjects status")
+          .lean()
+          .catch(() => []),
+      ]);
+
+      const classLower = String(ctx.className || "").trim().toLowerCase();
+      const classMatches = (targetClass = "") => {
+        if (!classLower || !targetClass) return true;
+        const t = String(targetClass).trim().toLowerCase();
+        if (t === "all" || t === classLower) return true;
+        if (t.includes(classLower)) return true;
+        return false;
+      };
+
+      const commItems = calendarRecords
+        .map(normalizeCalendarRecord)
+        .filter(Boolean)
+        .map((item) => ({ ...item, matchesMyClass: true }));
+
+      const eventItems = schoolEvents
+        .map((ev) => {
+          const base = normalizeSchoolEvent(ev);
+          if (!base) return null;
+          const cat = String(ev.category || "").toLowerCase();
+          const type = cat === "holiday" ? "Holiday" : cat === "exam" ? "Exam" : "Event";
+          return {
+            ...base,
+            type,
+            location: String(ev.location || "").trim(),
+            matchesMyClass: true,
+          };
+        })
+        .filter(Boolean);
+
+      const examItems = examSchedules.flatMap((schedule) => {
+        const isMine = classMatches(schedule.className);
+        return normalizeExamSchedule(schedule).map((item) => ({
+          ...item,
+          className: schedule.className || "",
+          section: schedule.section || "",
+          matchesMyClass: isMine,
+        }));
+      });
+
+      const entries = [...commItems, ...eventItems, ...examItems];
+      entries.sort(
+        (a, b) =>
+          a.fromDate.localeCompare(b.fromDate) ||
+          String(a.startTime || "").localeCompare(String(b.startTime || "")) ||
+          a.title.localeCompare(b.title)
+      );
+
+      const summary = {
+        total: entries.length,
+        holidays: entries.filter((e) => e.type === "Holiday").length,
+        events: entries.filter((e) => e.type === "Event").length,
+        exams: entries.filter((e) => e.type === "Exam").length,
+      };
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: ctx.studentName,
+            className: ctx.className,
+            section: ctx.section,
+            admissionNo: ctx.admissionNo,
+          },
+          summary,
+          entries,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load academic calendar", error: error.message });
     }
   },
 

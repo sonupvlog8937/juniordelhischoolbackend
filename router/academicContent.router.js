@@ -5,6 +5,7 @@ const controller = require("../controller/academicContent.controller");
 const router = express.Router();
 const roles = ["SCHOOL", "VICEADMIN", "VICE_ADMIN", "ACCOUNTANT", "RECEPTIONIST", "TEACHER", "PARENT", "STUDENT"];
 
+router.get("/my-syllabus", authMiddleware(roles), controller.mySyllabus);
 router.get("/:resource", authMiddleware(roles), controller.list);
 router.post("/:resource", authMiddleware(roles), controller.create);
 router.put("/:resource/:id", authMiddleware(roles), controller.update);

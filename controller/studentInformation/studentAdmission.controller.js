@@ -494,8 +494,8 @@ module.exports = {
       const schoolId = req.user.schoolId || req.user.id;
       const photo = String(req.body?.photo || '').trim();
       if (!photo) return res.status(400).json({ success: false, message: 'Photo is required.' });
-      if (photo.length > 4 * 1024 * 1024) {
-        return res.status(413).json({ success: false, message: 'Photo is too large (max 2 MB).' });
+      if (photo.length > 10 * 1024 * 1024) {
+        return res.status(413).json({ success: false, message: 'Photo is too large after compression (max 7 MB).' });
       }
       const student = await StudentAdmission.findOneAndUpdate(
         { _id: req.params.id, school: schoolId },

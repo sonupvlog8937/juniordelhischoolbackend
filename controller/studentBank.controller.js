@@ -1,5 +1,7 @@
+const mongoose = require("mongoose");
 const StudentBank = require("../model/studentBank.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const Student = require("../model/role/student.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const { getAcademicSession } = require("../utils/academicSession");
 
@@ -61,6 +63,132 @@ const normalizeTransactionRecord = (record) => {
 };
 
 module.exports = {
+  myWallet: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      const userId = req.user?.id || req.user?._id;
+      if (!school) return res.status(403).json({ success: false, message: "School context is required." });
+
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const admissionFilter =
+        roleUpper === "PARENT"
+          ? { school, parentUser: userId }
+          : { school, studentUser: userId };
+
+      let admission = userId
+        ? await StudentAdmission.findOne(admissionFilter).populate("class", "className class_text name").lean().catch(() => null)
+        : null;
+
+      let studentDoc = null;
+      if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+        studentDoc = await Student.findById(userId)
+          .select("name email roll_number student_class")
+          .populate("student_class", "className class_text name")
+          .lean()
+          .catch(() => null);
+        if (studentDoc) {
+          const fallbackOr = [];
+          if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+          if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+          if (fallbackOr.length > 0) {
+            admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+              .populate("class", "className class_text name")
+              .lean()
+              .catch(() => null);
+          }
+        }
+      }
+
+      const studentIds = [...new Set([userId, admission?._id, admission?.studentUser, studentDoc?._id].filter(Boolean).map(String))]
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+
+      const admissionNo = String(admission?.admissionNo || "").trim();
+      const username = String(admission?.username || admissionNo || "").trim();
+      const className = String(
+        admission?.class?.className ||
+        admission?.class?.class_text ||
+        admission?.class?.name ||
+        studentDoc?.student_class?.class_text ||
+        ""
+      ).trim();
+      const section = String(admission?.section || "").trim();
+      const studentName = admission
+        ? formatStudentName(admission)
+        : studentDoc?.name || req.user?.name || req.user?.username || "Student";
+
+      const ownOr = [];
+      if (studentIds.length > 0) {
+        ownOr.push({ student: { $in: studentIds } });
+        ownOr.push({ "data.studentId": { $in: studentIds.map(String) } });
+      }
+      if (admissionNo) ownOr.push({ "data.admissionNo": admissionNo });
+      if (username) ownOr.push({ "data.username": username });
+
+      const queryFilter = ownOr.length > 0 ? ownOr : [{ _id: null }];
+      const [wallet, txDocs] = await Promise.all([
+        StudentBank.findOne({ school, resource: "wallets", $or: queryFilter }).sort({ updatedAt: -1 }).lean().catch(() => null),
+        StudentBank.find({ school, resource: "transactions", $or: queryFilter }).sort({ createdAt: -1 }).limit(250).lean().catch(() => []),
+      ]);
+
+      const transactions = txDocs.map((doc) => {
+        const norm = normalizeTransactionRecord(doc);
+        const d = doc.data || {};
+        return {
+          _id: String(doc._id),
+          txnNo: norm.txnNo,
+          type: norm.type,
+          purpose: norm.purpose,
+          amount: Number(norm.amount || 0),
+          balanceAfter: Number(norm.balanceAfter || 0),
+          paymentMethod: norm.paymentMethod,
+          reference: norm.reference,
+          session: norm.session,
+          when: norm.when,
+          description: String(d.description || d.note || d.remarks || "-").trim() || "-",
+          by: norm.by,
+        };
+      });
+
+      const availableBalance = Number(wallet?.balance ?? wallet?.data?.balance ?? 0);
+      const totalCredited = transactions
+        .filter((t) => String(t.type || "").toLowerCase() === "credit")
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+      const totalDebited = transactions
+        .filter((t) => String(t.type || "").toLowerCase() === "debit")
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+      const sessions = [...new Set(transactions.map((t) => t.session).filter(Boolean))];
+      const lastUpdated = wallet?.updatedAt || txDocs[0]?.createdAt || new Date().toISOString();
+
+      return res.json({
+        success: true,
+        data: {
+          student: {
+            name: studentName,
+            className,
+            section,
+            admissionNo,
+          },
+          wallet: {
+            balance: availableBalance,
+            status: wallet?.status || "Active",
+            lastUpdated,
+          },
+          summary: {
+            availableBalance,
+            totalCredited,
+            totalDebited,
+            totalTransactions: transactions.length,
+            sessions,
+          },
+          transactions,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Unable to load your wallet", error: error.message });
+    }
+  },
+
   searchStudents: async (req, res) => {
     try {
       const school = schoolId(req);

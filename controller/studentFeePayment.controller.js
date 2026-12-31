@@ -526,6 +526,83 @@ const studentFeePaymentController = {
   },
 
   // GET /api/student-fee/payment/student/:studentId
+  getMyFees: async (req, res) => {
+    try {
+      const school = schoolId(req);
+      const userId = req.user?.id || req.user?._id;
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+
+      const admissionFilter =
+        roleUpper === "PARENT"
+          ? { school, parentUser: userId }
+          : { school, studentUser: userId };
+
+      let admission = school && userId
+        ? await StudentAdmission.findOne(admissionFilter).select("_id").lean().catch(() => null)
+        : null;
+
+      let studentDoc = null;
+      if (!admission && roleUpper !== "PARENT" && userId && mongoose.Types.ObjectId.isValid(userId)) {
+        studentDoc = await Student.findById(userId)
+          .select("name email roll_number student_class")
+          .populate("student_class", "class_text")
+          .lean()
+          .catch(() => null);
+        if (studentDoc && school) {
+          const fallbackOr = [];
+          if (studentDoc.email) fallbackOr.push({ email: studentDoc.email });
+          if (studentDoc.roll_number) fallbackOr.push({ rollNumber: studentDoc.roll_number });
+          if (fallbackOr.length > 0) {
+            admission = await StudentAdmission.findOne({ school, $or: fallbackOr })
+              .select("_id")
+              .lean()
+              .catch(() => null);
+          }
+        }
+      }
+
+      if (admission?._id) {
+        const delegatedReq = Object.create(req);
+        delegatedReq.params = { ...(req.params || {}), studentId: String(admission._id) };
+        return module.exports.getStudentPaymentDashboard(delegatedReq, res);
+      }
+
+      const schoolDoc = school
+        ? await School.findById(school).select("school_name address phone email school_image").lean().catch(() => null)
+        : null;
+
+      return res.json({
+        success: true,
+        data: {
+          session: String(req.query?.session || "").trim(),
+          school: schoolDoc || { school_name: "School", address: "", phone: "", email: "" },
+          student: {
+            name: studentDoc?.name || req.user?.name || req.user?.username || "Student",
+            className: studentDoc?.student_class?.class_text || "",
+            admissionNo: "",
+            rollNumber: studentDoc?.roll_number || "",
+            amountLeft: 0,
+          },
+          summary: {
+            totalFee: 0,
+            totalPaid: 0,
+            totalDiscount: 0,
+            totalFine: 0,
+            amountLeft: 0,
+            paidCount: 0,
+            partialCount: 0,
+            unpaidCount: 0,
+          },
+          feeDetails: [],
+          receipts: [],
+          adjustments: [],
+        },
+      });
+    } catch (error) {
+      return handleError(res, error, "Unable to load your fee details");
+    }
+  },
+
   getStudentPaymentDashboard: async (req, res) => {
     try {
       const school = schoolId(req);

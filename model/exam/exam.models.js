@@ -320,6 +320,17 @@ const CoScholasticMarks = mongoose.model("CoScholasticMarks", S({
   remark: { type: String, default: "", trim: true },
 }, [{ school: 1, session: 1 }]));
 
+// approaches-to-learning (IB ATL skills assessment)
+const ApproachesToLearning = mongoose.model("ApproachesToLearning", S({
+  ...studentFields,
+  term: { type: String, default: "", trim: true },
+  examType: { type: String, default: "", trim: true },
+  skillCategory: { type: String, required: true, trim: true },
+  skillCluster: { type: String, default: "", trim: true },
+  level: { type: String, default: "", trim: true },
+  remark: { type: String, default: "", trim: true },
+}, [{ school: 1, session: 1 }, { school: 1, studentId: 1, term: 1, skillCategory: 1 }]));
+
 // marks-report / report-card
 const MarksReport = mongoose.model("MarksReport", S({
   className: { type: String, required: true, trim: true },
@@ -525,7 +536,7 @@ module.exports = {
   ExamTerm, ExamCommonType, ExamType, ExamGradingSystem, ExamSystem,
   CoScholasticGrade, CoScholasticArea, ExamSchedule, OnlineExam, HallTicket,
   MarksMultiSubject, SubjectRemarksAll, SubjectRemarks, ExamMarks,
-  CoScholasticMarks, MarksReport, ReportCard, PromoteStructure,
+  CoScholasticMarks, ApproachesToLearning, MarksReport, ReportCard, PromoteStructure,
   TestAssignment, BulkAttendanceUpdate, SystemConfig, ExamQuestion,
   ReportCardConfig, ReportCardGeneration, ExamWorkingDays,
 };

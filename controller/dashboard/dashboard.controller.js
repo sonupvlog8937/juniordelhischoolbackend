@@ -19,6 +19,30 @@ const { ExamSchedule } = require("../../model/exam/exam.models");
 const Event = require("../../model/event.model");
 const Communication = require("../../model/communication.model");
 const HumanResource = require("../../model/humanResource.model");
+const AcademicClass = require("../../model/class.model");
+const Section = require("../../model/section.model");
+const Subject = require("../../model/subject.model");
+const ClassTeacher = require("../../model/classTeacher.model");
+const Period = require("../../model/period.model");
+const StudentTimetable = require("../../model/studentTimetable.model");
+const TimetableResource = require("../../model/timetableResource.model");
+const ChangeArrangement = require("../../model/changeArrangement.model");
+const Homework = require("../../model/homework.model");
+const HomeworkSubmission = require("../../model/homeworkSubmission.model");
+const LeaveResource = require("../../model/leaveResource.model");
+const OnlineClassResource = require("../../model/onlineClassResource.model");
+const StudyMaterial = require("../../model/studyMaterial.model");
+const AcademicContentResource = require("../../model/academicContentResource.model");
+const BehaviourResource = require("../../model/behaviourResource.model");
+const MasterConfiguration = require("../../model/masterConfiguration.model");
+const Notice = require("../../model/notice.model");
+const School = require("../../model/role/school.model");
+const ViceAdmin = require("../../model/role/viceAdmin.model");
+const Accountant = require("../../model/role/accountant.model");
+const Receptionist = require("../../model/role/receptionist.model");
+const Librarian = require("../../model/role/librarian.model");
+const Student = require("../../model/role/student.model");
+const Parent = require("../../model/role/parent.model");
 
 // Cache duration in milliseconds (5 minutes)
 const CACHE_DURATION = 5 * 60 * 1000;
@@ -213,6 +237,226 @@ const buildUpcomingBirthdays = (students = [], todayDateKey = getTodayDateString
 
   items.sort((a, b) => a.daysAway - b.daysAway || a.name.localeCompare(b.name));
   return items.slice(0, limit).map(({ daysAway, ...rest }) => rest);
+};
+
+const DEFAULT_WORKING_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+const splitFullName = (fullName = "") => {
+  const parts = String(fullName || "").trim().split(/\s+/).filter(Boolean);
+  return {
+    firstName: parts[0] || "",
+    lastName: parts.slice(1).join(" ") || "",
+  };
+};
+
+const resolveRoleModelByRole = (role = "") => {
+  const r = String(role || "").trim().toUpperCase();
+  if (r === "SCHOOL") return School;
+  if (r === "TEACHER") return Teacher;
+  if (r === "VICEADMIN" || r === "VICE_ADMIN") return ViceAdmin;
+  if (r === "ACCOUNTANT") return Accountant;
+  if (r === "RECEPTIONIST") return Receptionist;
+  if (r === "LIBRARIAN") return Librarian;
+  if (r === "STUDENT") return Student;
+  if (r === "PARENT") return Parent;
+  return null;
+};
+
+const toValidObjectIds = (ids = []) =>
+  [...new Set(ids.map((id) => String(id || "").trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)))]
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+const resolveStaffIdentity = async (req) => {
+  const schoolId = req.user?.schoolId || req.user?.school || req.user?.id || null;
+  const userId = req.user?.id || req.user?._id || null;
+  const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+  const Model = resolveRoleModelByRole(req.user?.role);
+
+  const [userDoc, schoolDoc, hrStaffRecords, teacherRecords] = await Promise.all([
+    Model && userId ? Model.findById(userId).select("-password").lean().catch(() => null) : Promise.resolve(null),
+    schoolId
+      ? School.findById(schoolId)
+          .select("school_name owner_name email phone address city state school_image")
+          .lean()
+          .catch(() => null)
+      : Promise.resolve(null),
+    schoolId
+      ? HumanResource.find({
+          school: schoolId,
+          resource: { $in: ["add-staff", "manage-staff"] },
+        })
+          .lean()
+          .catch(() => [])
+      : Promise.resolve([]),
+    schoolId
+      ? Teacher.find({ school: schoolId })
+          .select("_id name email qualification gender teacher_image")
+          .lean()
+          .catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const userEmails = new Set(
+    [userDoc?.email, req.user?.email]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const userUsernames = new Set(
+    [userDoc?.username, req.user?.username]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const initialNames = new Set(
+    [userDoc?.owner_name, userDoc?.name, req.user?.owner_name, req.user?.name, req.user?.username]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const staffDoc = hrStaffRecords.find((s) => {
+    const d = s.data || {};
+    if (userId && String(s._id) === String(userId)) return true;
+    const sEmail = String(d.email || "").trim().toLowerCase();
+    const sUsername = String(d.username || "").trim().toLowerCase();
+    const sName = String(d.name || `${d.firstName || ""} ${d.lastName || ""}`.trim()).trim().toLowerCase();
+    if (sEmail && userEmails.has(sEmail)) return true;
+    if (sUsername && userUsernames.has(sUsername)) return true;
+    if (sName && initialNames.has(sName)) return true;
+    return false;
+  }) || null;
+
+  const staffData = staffDoc?.data || {};
+  const allEmails = new Set(
+    [...userEmails, String(staffData.email || "").trim().toLowerCase()].filter(Boolean)
+  );
+  const candidateNamesLowerSet = new Set(
+    [
+      ...initialNames,
+      String(staffData.name || "").trim().toLowerCase(),
+      String(`${staffData.firstName || ""} ${staffData.lastName || ""}`.trim()).toLowerCase(),
+    ].filter(Boolean)
+  );
+
+  const teacherDoc = teacherRecords.find((t) => {
+    if (userId && String(t._id) === String(userId)) return true;
+    if (staffDoc && String(t._id) === String(staffDoc._id)) return true;
+    const tEmail = String(t.email || "").trim().toLowerCase();
+    const tName = String(t.name || "").trim().toLowerCase();
+    if (tEmail && allEmails.has(tEmail)) return true;
+    if (tName && candidateNamesLowerSet.has(tName)) return true;
+    return false;
+  }) || null;
+
+  if (teacherDoc?.name) {
+    candidateNamesLowerSet.add(String(teacherDoc.name).trim().toLowerCase());
+  }
+
+  const candidateIds = [
+    ...new Set(
+      [userId, staffDoc?._id, teacherDoc?._id]
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    ),
+  ];
+  const candidateObjectIds = toValidObjectIds(candidateIds);
+  const candidateNamesLower = [...candidateNamesLowerSet];
+
+  const displayName =
+    userDoc?.owner_name ||
+    userDoc?.name ||
+    staffData.name ||
+    `${staffData.firstName || ""} ${staffData.lastName || ""}`.trim() ||
+    teacherDoc?.name ||
+    req.user?.owner_name ||
+    req.user?.name ||
+    req.user?.username ||
+    "";
+  const fallbackName = splitFullName(displayName);
+  const firstName =
+    staffData.firstName ||
+    (staffData.name ? splitFullName(staffData.name).firstName : fallbackName.firstName) ||
+    "";
+  const lastName =
+    staffData.lastName ||
+    (staffData.name ? splitFullName(staffData.name).lastName : fallbackName.lastName) ||
+    "";
+  const fullName = `${firstName} ${lastName}`.trim() || displayName;
+
+  const firstRbacRole = Array.isArray(req.user?.rbacRoleKeys)
+    ? req.user.rbacRoleKeys.find((k) => k && k !== "super_admin")
+    : null;
+  const resolvedRole =
+    staffData.staffRole ||
+    req.user?.staffRole ||
+    firstRbacRole ||
+    req.user?.role ||
+    "STAFF";
+  const designation =
+    staffData.designation ||
+    staffData.staffRole ||
+    userDoc?.qualification ||
+    teacherDoc?.qualification ||
+    req.user?.staffRole ||
+    (firstRbacRole ? firstRbacRole.replace(/_/g, " ") : "") ||
+    req.user?.role ||
+    "";
+  const email = userDoc?.email || staffData.email || teacherDoc?.email || req.user?.email || "";
+  const phone = staffData.phone || staffData.contactNumber || staffData.mobile || userDoc?.phone || "";
+  const department = staffData.department || userDoc?.department || "";
+  const qualification = staffData.qualification || userDoc?.qualification || teacherDoc?.qualification || "";
+  const employeeCode = staffData.employeeId || staffData.empCode || staffData.employeeCode || staffData.staffId || "";
+  const joiningDate = staffData.joiningDate || staffData.dateOfJoining || "";
+  const image_url =
+    userDoc?.school_image ||
+    userDoc?.teacher_image ||
+    teacherDoc?.teacher_image ||
+    userDoc?.accountant_image ||
+    userDoc?.librarian_image ||
+    userDoc?.receptionist_image ||
+    staffData.image ||
+    staffData.photo ||
+    "";
+  const school_name = schoolDoc?.school_name || req.user?.school_name || "";
+  const school_image = schoolDoc?.school_image || "";
+
+  const rbacRoleKeysStr = Array.isArray(req.user?.rbacRoleKeys) ? req.user.rbacRoleKeys.join(" ") : "";
+  const isTeacherRole =
+    roleUpper === "TEACHER" ||
+    Boolean(teacherDoc && roleUpper !== "SCHOOL") ||
+    /(teacher|hod|academic_coordinator|academic coordinator|principal|vice_principal|vice principal)/i.test(
+      `${resolvedRole} ${designation} ${rbacRoleKeysStr}`
+    );
+
+  return {
+    schoolId,
+    userId,
+    roleUpper,
+    userDoc,
+    schoolDoc,
+    staffDoc,
+    teacherDoc,
+    candidateIds,
+    candidateObjectIds,
+    candidateNamesLower,
+    isTeacherRole,
+    profile: {
+      firstName,
+      lastName,
+      fullName,
+      email,
+      phone,
+      role: String(resolvedRole).replace(/_/g, " ").toUpperCase(),
+      designation,
+      department,
+      qualification,
+      employeeCode,
+      joiningDate,
+      school_name,
+      school_image,
+      image_url,
+      isTeacherRole,
+    },
+  };
 };
 
 module.exports = {
@@ -415,98 +659,16 @@ module.exports = {
    */
   getStaffDashboard: async (req, res) => {
     try {
-      // Helper functions (same as myProfile.controller.js)
-      const HumanResource = require("../../model/humanResource.model");
-      const School = require("../../model/role/school.model");
-      const ViceAdmin = require("../../model/role/viceAdmin.model");
-      const Accountant = require("../../model/role/accountant.model");
-      const Receptionist = require("../../model/role/receptionist.model");
-      const Librarian = require("../../model/role/librarian.model");
-      const Student = require("../../model/role/student.model");
-      const Parent = require("../../model/role/parent.model");
-      const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
-      
-      const getSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id || null;
-      const getUserId = (req) => req.user?.id || req.user?._id || null;
-      
-      const splitName = (n) => {
-        const parts = String(n || "").trim().split(/\s+/);
-        return { firstName: parts[0] || "", lastName: parts.slice(1).join(" ") || "" };
-      };
-      
-      const resolveRoleModel = (role = "") => {
-        const r = String(role || "").trim().toUpperCase();
-        if (r === "SCHOOL") return School;
-        if (r === "TEACHER") return Teacher;
-        if (r === "VICEADMIN" || r === "VICE_ADMIN") return ViceAdmin;
-        if (r === "ACCOUNTANT") return Accountant;
-        if (r === "RECEPTIONIST") return Receptionist;
-        if (r === "LIBRARIAN") return Librarian;
-        if (r === "STUDENT") return Student;
-        if (r === "PARENT") return Parent;
-        return null;
-      };
-      
-      const resolveLoggedInUserDoc = async (req) => {
-        const userId = getUserId(req);
-        const school = getSchoolId(req);
-        const Model = resolveRoleModel(req.user?.role);
-
-        const [userDoc, schoolDoc] = await Promise.all([
-          Model && userId ? Model.findById(userId).select("-password").lean() : null,
-          school ? School.findById(school).select("school_name owner_name email phone address city state school_image").lean() : null,
-        ]);
-
-        return { userDoc, schoolDoc };
-      };
-      
-      const findStaffRecordForUser = async (req, userDoc) => {
-        const school = getSchoolId(req);
-        const userId = getUserId(req);
-        const userEmail = String(userDoc?.email || req.user?.email || "").trim().toLowerCase();
-        const userUsername = String(userDoc?.username || req.user?.username || "").trim().toLowerCase();
-        const userName = String(
-          userDoc?.owner_name || userDoc?.name || req.user?.owner_name || req.user?.name || req.user?.username || ""
-        )
-          .trim()
-          .toLowerCase();
-
-        const staffRecords = await HumanResource.find({
-          school,
-          resource: { $in: ["add-staff", "manage-staff"] },
-        }).lean();
-
-        const matched = staffRecords.find((s) => {
-          const d = s.data || {};
-          if (userId && String(s._id) === String(userId)) return true;
-          const sEmail = String(d.email || "").trim().toLowerCase();
-          const sUsername = String(d.username || "").trim().toLowerCase();
-          const sName = String(
-            d.name || `${d.firstName || ""} ${d.lastName || ""}`.trim() || ""
-          )
-            .trim()
-            .toLowerCase();
-          if (userEmail && sEmail && sEmail === userEmail) return true;
-          if (userUsername && sUsername && sUsername === userUsername) return true;
-          if (userName && sName && sName === userName) return true;
-          return false;
-        });
-
-        return matched || null;
-      };
-      
-      // Get profile data (same as My Profile page)
-      const school = getSchoolId(req);
-      const userId = getUserId(req);
-      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
-      const { userDoc, schoolDoc } = await resolveLoggedInUserDoc(req);
+      const StudentAdmissionModel = require("../../model/studentInformation/studentAdmission.model");
+      const identity = await resolveStaffIdentity(req);
+      const { schoolId: school, userId, roleUpper, userDoc, schoolDoc, profile } = identity;
 
       if (roleUpper === "STUDENT" || roleUpper === "PARENT") {
         const admissionFilter =
           roleUpper === "STUDENT"
             ? { school, studentUser: userId }
             : { school, parentUser: userId };
-        const admissionDoc = await StudentAdmission.findOne(admissionFilter)
+        const admissionDoc = await StudentAdmissionModel.findOne(admissionFilter)
           .populate("class", "class_text")
           .lean();
 
@@ -519,7 +681,7 @@ module.exports = {
           req.user?.name ||
           req.user?.username ||
           (roleUpper === "STUDENT" ? "Student" : "Parent");
-        const nameParts = splitName(rawName);
+        const nameParts = splitFullName(rawName);
         const classLabel = admissionDoc?.class?.class_text
           ? `${admissionDoc.class.class_text}${admissionDoc.section ? `-${admissionDoc.section}` : ""}`
           : "";
@@ -543,7 +705,9 @@ module.exports = {
               role: roleUpper,
               designation,
               school_name: schoolDoc?.school_name || req.user?.school_name || "",
+              school_image: schoolDoc?.school_image || "",
               image_url: admissionDoc?.photo || userDoc?.student_image || "",
+              isTeacherRole: false,
               studentDetails: admissionDoc
                 ? {
                     name: studentFullName,
@@ -560,77 +724,16 @@ module.exports = {
         });
       }
 
-      const staffDoc = await findStaffRecordForUser(req, userDoc);
-      
-      // Build profile data exactly like My Profile does
-      const staffData = staffDoc?.data || {};
-      const displayName =
-        userDoc?.owner_name ||
-        userDoc?.name ||
-        staffData.name ||
-        req.user?.owner_name ||
-        req.user?.name ||
-        req.user?.username ||
-        "";
-      
-      const fallbackName = splitName(displayName);
-      
-      const firstName = staffData.firstName ||
-        (staffData.name ? splitName(staffData.name).firstName : fallbackName.firstName) ||
-        "";
-      const lastName = staffData.lastName ||
-        (staffData.name ? splitName(staffData.name).lastName : fallbackName.lastName) ||
-        "";
-      const firstRbacRole = Array.isArray(req.user?.rbacRoleKeys)
-        ? req.user.rbacRoleKeys.find((k) => k && k !== "super_admin")
-        : null;
-      const resolvedRole =
-        staffData.staffRole ||
-        req.user?.staffRole ||
-        firstRbacRole ||
-        req.user?.role ||
-        "STAFF";
-      const designation =
-        staffData.designation ||
-        staffData.staffRole ||
-        userDoc?.qualification ||
-        req.user?.staffRole ||
-        (firstRbacRole ? firstRbacRole.replace(/_/g, " ") : "") ||
-        req.user?.role ||
-        "";
-      
-      const email = userDoc?.email || staffData.email || req.user?.email || "";
-      const image = userDoc?.school_image || 
-        userDoc?.teacher_image || 
-        userDoc?.accountant_image || 
-        userDoc?.librarian_image || 
-        userDoc?.receptionist_image || 
-        staffData.image || 
-        "";
-      const schoolName = schoolDoc?.school_name || req.user?.school_name || "";
-
-      if (!firstName && !lastName) {
+      if (!profile.firstName && !profile.lastName) {
         return res.status(404).json({
           success: false,
           message: "Staff member not found",
         });
       }
 
-      // Build response with proper fields
-      const responseData = {
-        firstName,
-        lastName,
-        email,
-        phone: staffData.phone || staffData.contactNumber || userDoc?.phone || "",
-        role: String(resolvedRole).replace(/_/g, " ").toUpperCase(),
-        designation,
-        school_name: schoolName,
-        image_url: image,
-      };
-
       res.status(200).json({
         success: true,
-        data: { user: responseData },
+        data: { user: profile },
       });
     } catch (error) {
       console.error("Error in getStaffDashboard:", error);
@@ -641,16 +744,811 @@ module.exports = {
     }
   },
 
+  /**
+   * Get Consolidated Staff & Teacher Overview Data
+   * Fetches classes, timetable, substitutions, student attendance, homework, exams, leaves, live classes, and birthdays
+   */
+  getStaffOverview: async (req, res) => {
+    try {
+      const identity = await resolveStaffIdentity(req);
+      const {
+        schoolId,
+        roleUpper,
+        candidateIds,
+        candidateObjectIds,
+        candidateNamesLower,
+        isTeacherRole,
+      } = identity;
+
+      if (!schoolId) {
+        return res.status(403).json({ success: false, message: "School context is required" });
+      }
+
+      const now = new Date();
+      const todayDateKey = getTodayDateString();
+      const todayDay = WEEKDAY_NAMES[now.getDay()];
+      const todayStart = new Date(now);
+      todayStart.setHours(0, 0, 0, 0);
+      const tomorrowStart = new Date(todayStart);
+      tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const candidateIdSet = new Set(candidateIds);
+      const candidateNameSet = new Set(candidateNamesLower);
+
+      const parseMinutes = (timeStr = "") => {
+        const m = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+        if (!m) return 9999;
+        let h = Number(m[1]);
+        const min = Number(m[2]);
+        const mer = (m[3] || "").toUpperCase();
+        if (mer === "PM" && h < 12) h += 12;
+        if (mer === "AM" && h === 12) h = 0;
+        return h * 60 + min;
+      };
+
+      const isStudentOrParent = roleUpper === "STUDENT" || roleUpper === "PARENT";
+
+      const [
+        activeSessionDoc,
+        timetableConfigDoc,
+        generatedTimetableDoc,
+        periods,
+        classTeacherDocs,
+        academicClassDocs,
+        savedTimetableSlots,
+        substitutionDocs,
+        allSchoolClassesCount,
+        allSchoolStudentsCount,
+        rawUpcomingExamSchedules,
+        legacyUpcomingExams,
+        leaveResourceDocs,
+        leavePolicyDocs,
+        legacyLeaveDocs,
+        onlineClassDocs,
+        studyMaterialCount,
+        academicContentCount,
+        behaviourLogsThisMonth,
+      ] = await Promise.all([
+        MasterConfiguration.findOne({
+          school: schoolId,
+          module: { $in: ["session", "academic-session"] },
+          active: { $ne: false },
+        })
+          .sort({ isDefault: -1, createdAt: -1 })
+          .lean()
+          .catch(() => null),
+        TimetableResource.findOne({
+          school: schoolId,
+          resource: "configurations",
+          status: "Active",
+        })
+          .sort({ createdAt: -1 })
+          .lean()
+          .catch(() => null),
+        TimetableResource.findOne({
+          school: schoolId,
+          resource: "generate",
+          status: "Active",
+        })
+          .sort({ createdAt: -1 })
+          .lean()
+          .catch(() => null),
+        Period.find({ school: schoolId, status: "Active" })
+          .sort({ createdAt: 1 })
+          .lean()
+          .catch(() => []),
+        !isStudentOrParent && candidateObjectIds.length
+          ? ClassTeacher.find({
+              school: schoolId,
+              teacher: { $in: candidateObjectIds },
+              status: "Active",
+            })
+              .populate("class", "class_text class_num")
+              .populate("sections", "name")
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        !isStudentOrParent && candidateObjectIds.length
+          ? AcademicClass.find({
+              school: schoolId,
+              active: { $ne: false },
+              $or: [
+                { attendee: { $in: candidateObjectIds } },
+                { "asignSubTeach.teacher": { $in: candidateObjectIds } },
+              ],
+            })
+              .populate("section", "name")
+              .populate("asignSubTeach.subject", "subject_name")
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        !isStudentOrParent && candidateObjectIds.length
+          ? StudentTimetable.find({
+              school: schoolId,
+              teacher: { $in: candidateObjectIds },
+            })
+              .populate("period", "period startTime endTime")
+              .populate("subject", "subject_name")
+              .populate("class", "class_text class_num")
+              .populate("section", "name")
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        !isStudentOrParent && candidateObjectIds.length
+          ? ChangeArrangement.find({
+              school: schoolId,
+              date: todayDateKey,
+              status: "Active",
+              assignTeacher: { $in: candidateObjectIds },
+            })
+              .populate("class", "class_text")
+              .populate("sections", "name")
+              .populate("absentTeacher", "name")
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        AcademicClass.countDocuments({ school: schoolId, active: { $ne: false } }).catch(() => 0),
+        StudentAdmission.countDocuments({
+          school: schoolId,
+          status: "Active",
+          isDisabled: { $ne: true },
+        }).catch(() => 0),
+        fetchUpcomingExamSchedules(schoolId, 20).catch(() => []),
+        Examination.find({ school: schoolId })
+          .populate("class", "class_text")
+          .populate("subject", "subject_name")
+          .lean()
+          .catch(() => []),
+        !isStudentOrParent
+          ? LeaveResource.find({
+              school: schoolId,
+              resource: { $in: ["apply-staff", "staff-requests"] },
+            })
+              .sort({ createdAt: -1 })
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        !isStudentOrParent
+          ? LeaveResource.find({
+              school: schoolId,
+              resource: "define-policy",
+              status: "Active",
+            })
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        !isStudentOrParent && candidateObjectIds.length
+          ? Leave.find({
+              school: schoolId,
+              applicant_type: "Teacher",
+              applicant: { $in: candidateObjectIds },
+            })
+              .sort({ createdAt: -1 })
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        OnlineClassResource.find({
+          school: schoolId,
+          resource: "live-class",
+          status: "Active",
+        })
+          .sort({ createdAt: -1 })
+          .lean()
+          .catch(() => []),
+        !isStudentOrParent && candidateObjectIds.length
+          ? StudyMaterial.countDocuments({
+              school: schoolId,
+              teacher: { $in: candidateObjectIds },
+              status: "Active",
+            }).catch(() => 0)
+          : Promise.resolve(0),
+        !isStudentOrParent && candidateObjectIds.length
+          ? AcademicContentResource.countDocuments({
+              school: schoolId,
+              resource: "upload-content",
+              createdBy: { $in: candidateObjectIds },
+              status: "Active",
+            }).catch(() => 0)
+          : Promise.resolve(0),
+        !isStudentOrParent && candidateObjectIds.length
+          ? BehaviourResource.countDocuments({
+              school: schoolId,
+              resource: "quick-log",
+              createdBy: { $in: candidateObjectIds },
+              createdAt: { $gte: monthStart },
+            }).catch(() => 0)
+          : Promise.resolve(0),
+      ]);
+
+      const activeSession = String(
+        activeSessionDoc?.data?.sessionName ||
+          activeSessionDoc?.data?.name ||
+          activeSessionDoc?.name ||
+          ""
+      ).trim();
+
+      // Working days configuration
+      const configuredDays = timetableConfigDoc?.data?.workingDays;
+      const workingDays =
+        Array.isArray(configuredDays) && configuredDays.length > 0
+          ? configuredDays
+          : DEFAULT_WORKING_DAYS;
+
+      // Normalize timetable slots (saved + generated deduplicated)
+      const normalizedSavedSlots = savedTimetableSlots.map((slot) => ({
+        _id: String(slot._id),
+        day: String(slot.day || "").trim(),
+        periodId: String(slot.period?._id || slot.period || ""),
+        periodLabel: String(slot.period?.period || "Period").trim(),
+        startTime: String(slot.period?.startTime || "").trim(),
+        endTime: String(slot.period?.endTime || "").trim(),
+        subject: String(slot.subject?.subject_name || "Subject").trim(),
+        classId: slot.class?._id ? String(slot.class._id) : "",
+        className: String(slot.class?.class_text || "").trim(),
+        sectionName: String(slot.section?.name || "").trim(),
+        isSubstitution: false,
+        coveringFor: "",
+      }));
+
+      const savedCellKeys = new Set(
+        normalizedSavedSlots.map((s) => `${s.periodId}-${s.day.toLowerCase()}`)
+      );
+
+      const generatedSlots = (generatedTimetableDoc?.data?.schedule || []).flatMap((classSchedule) =>
+        (classSchedule.slots || [])
+          .filter((slot) => {
+            const tId = String(slot.teacherId || "").trim();
+            const tName = String(slot.teacherName || "").trim().toLowerCase();
+            return (tId && candidateIdSet.has(tId)) || (tName && candidateNameSet.has(tName));
+          })
+          .map((slot) => {
+            const period = periods[Number(slot.period) - 1] || null;
+            const periodId = period ? String(period._id) : `gen-${slot.period}`;
+            const day = String(slot.day || "").trim();
+            if (savedCellKeys.has(`${periodId}-${day.toLowerCase()}`)) return null;
+            return {
+              _id: `${classSchedule.classId || "cls"}-${day}-${slot.period}`,
+              day,
+              periodId,
+              periodLabel: period?.period || `Period ${slot.period}`,
+              startTime: String(period?.startTime || slot.startTime || "").trim(),
+              endTime: String(period?.endTime || slot.endTime || "").trim(),
+              subject: String(slot.subjectName || "Subject").trim(),
+              classId: classSchedule.classId ? String(classSchedule.classId) : "",
+              className: String(slot.className || classSchedule.className || "").trim(),
+              sectionName: String(slot.sectionName || classSchedule.sectionName || "").trim(),
+              isSubstitution: false,
+              coveringFor: "",
+            };
+          })
+          .filter(Boolean)
+      );
+
+      const allSlots = [...normalizedSavedSlots, ...generatedSlots];
+      const fullWeekSchedule = {};
+      workingDays.forEach((day) => {
+        const dayLower = String(day).toLowerCase();
+        fullWeekSchedule[day] = allSlots
+          .filter((slot) => slot.day.toLowerCase() === dayLower)
+          .sort((a, b) => parseMinutes(a.startTime) - parseMinutes(b.startTime) || a.periodLabel.localeCompare(b.periodLabel));
+      });
+
+      const substitutionSlots = substitutionDocs.map((arr) => ({
+        _id: `sub-${arr._id}`,
+        day: todayDay,
+        periodId: `sub-${arr._id}`,
+        periodLabel: "Sub",
+        startTime: "",
+        endTime: "",
+        subject: "Arrangement",
+        classId: arr.class?._id ? String(arr.class._id) : "",
+        className: String(arr.class?.class_text || "").trim(),
+        sectionName: (arr.sections || []).map((sec) => sec?.name).filter(Boolean).join(", "),
+        isSubstitution: true,
+        coveringFor: String(arr.absentTeacher?.name || "Absent Teacher").trim(),
+      }));
+
+      const todayMatchingKey = Object.keys(fullWeekSchedule).find(
+        (d) => d.toLowerCase() === todayDay.toLowerCase()
+      );
+      const todaySchedule = [
+        ...(todayMatchingKey ? fullWeekSchedule[todayMatchingKey] : []),
+        ...substitutionSlots,
+      ];
+      const weeklyPeriodsCount = allSlots.length;
+
+      // Merge assigned classes across ClassTeacher, AcademicClass, and Timetable
+      const classMap = new Map();
+      const upsertAssignedClass = ({ classId, className, classNum = 999, sectionNames = [], isClassTeacher = false, subjects = [] }) => {
+        const key = String(classId || "").trim();
+        if (!key) return;
+        const existing = classMap.get(key) || {
+          classId: key,
+          className: className || "Class",
+          classNum,
+          sections: new Set(),
+          isClassTeacher: false,
+          subjects: new Set(),
+          studentCount: 0,
+          presentToday: 0,
+          absentToday: 0,
+          lateToday: 0,
+          halfDayToday: 0,
+          markedToday: false,
+          attendanceRate: 0,
+        };
+        if (className && existing.className === "Class") existing.className = className;
+        if (Number.isFinite(classNum) && classNum < existing.classNum) existing.classNum = classNum;
+        sectionNames.forEach((sec) => {
+          const clean = String(sec || "").trim();
+          if (clean) existing.sections.add(clean);
+        });
+        if (isClassTeacher) existing.isClassTeacher = true;
+        subjects.forEach((subj) => {
+          const clean = String(subj || "").trim();
+          if (clean) existing.subjects.add(clean);
+        });
+        classMap.set(key, existing);
+      };
+
+      classTeacherDocs.forEach((ct) => {
+        upsertAssignedClass({
+          classId: ct.class?._id || ct.class,
+          className: ct.class?.class_text || "",
+          classNum: Number(ct.class?.class_num ?? 999),
+          sectionNames: (ct.sections || []).map((s) => s?.name).filter(Boolean),
+          isClassTeacher: true,
+        });
+      });
+
+      academicClassDocs.forEach((cls) => {
+        const isAttendee = cls.attendee && candidateIdSet.has(String(cls.attendee));
+        const taughtSubjects = (cls.asignSubTeach || [])
+          .filter((item) => item?.teacher && candidateIdSet.has(String(item.teacher)))
+          .map((item) => item.subject?.subject_name)
+          .filter(Boolean);
+        upsertAssignedClass({
+          classId: cls._id,
+          className: cls.class_text || "",
+          classNum: Number(cls.class_num ?? 999),
+          sectionNames: cls.section?.name ? [cls.section.name] : [],
+          isClassTeacher: Boolean(isAttendee),
+          subjects: taughtSubjects,
+        });
+      });
+
+      allSlots.forEach((slot) => {
+        if (!slot.classId) return;
+        upsertAssignedClass({
+          classId: slot.classId,
+          className: slot.className,
+          sectionNames: slot.sectionName ? [slot.sectionName] : [],
+          subjects: slot.subject && slot.subject !== "Subject" ? [slot.subject] : [],
+        });
+      });
+
+      const assignedClassIds = toValidObjectIds([...classMap.keys()]);
+
+      // Fetch students, today's student attendance, and homework in parallel
+      const [myStudentsDocs, todayStudentAttendanceDocs, birthdayFallbackStudents, homeworkDocs] =
+        await Promise.all([
+          assignedClassIds.length
+            ? StudentAdmission.find({
+                school: schoolId,
+                status: "Active",
+                isDisabled: { $ne: true },
+                class: { $in: assignedClassIds },
+              })
+                .select("_id firstName lastName class section dateOfBirth photo")
+                .populate("class", "class_text")
+                .lean()
+                .catch(() => [])
+            : Promise.resolve([]),
+          assignedClassIds.length
+            ? Attendance.find({
+                school: schoolId,
+                class: { $in: assignedClassIds },
+                date: { $gte: todayStart, $lt: tomorrowStart },
+              })
+                .select("class section status studentAdmission student")
+                .lean()
+                .catch(() => [])
+            : Promise.resolve([]),
+          assignedClassIds.length === 0
+            ? StudentAdmission.find({
+                school: schoolId,
+                status: "Active",
+                isDisabled: { $ne: true },
+                dateOfBirth: { $ne: null },
+              })
+                .select("_id firstName lastName class section dateOfBirth photo")
+                .populate("class", "class_text")
+                .limit(200)
+                .lean()
+                .catch(() => [])
+            : Promise.resolve([]),
+          !isStudentOrParent
+            ? (() => {
+                const orClauses = [];
+                if (candidateObjectIds.length) orClauses.push({ teacher: { $in: candidateObjectIds } });
+                if (assignedClassIds.length) orClauses.push({ class: { $in: assignedClassIds } });
+                candidateNamesLower.forEach((n) => {
+                  const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                  orClauses.push({ assignedByName: { $regex: `^${escaped}$`, $options: "i" } });
+                });
+                if (!orClauses.length) return Promise.resolve([]);
+                return Homework.find({
+                  school: schoolId,
+                  $or: orClauses,
+                })
+                  .populate("class", "class_text")
+                  .populate("section", "name")
+                  .populate("subject", "subject_name")
+                  .sort({ homework_date: -1, createdAt: -1 })
+                  .limit(25)
+                  .lean()
+                  .catch(() => []);
+              })()
+            : Promise.resolve([]),
+        ]);
+
+      // Count students & attendance per assigned class (respecting section filter if assigned)
+      myStudentsDocs.forEach((student) => {
+        const cId = String(student.class?._id || student.class || "");
+        const entry = classMap.get(cId);
+        if (!entry) return;
+        const secName = String(student.section || "").trim();
+        if (entry.sections.size > 0 && secName) {
+          const hasMatch = [...entry.sections].some((s) => s.toLowerCase() === secName.toLowerCase());
+          if (!hasMatch) return;
+        }
+        entry.studentCount += 1;
+      });
+
+      let totalAttPresent = 0;
+      let totalAttAbsent = 0;
+      let totalAttLate = 0;
+      let totalAttHalfDay = 0;
+
+      todayStudentAttendanceDocs.forEach((att) => {
+        const cId = String(att.class || "");
+        const entry = classMap.get(cId);
+        if (!entry) return;
+        const secName = String(att.section || "").trim();
+        if (entry.sections.size > 0 && secName) {
+          const hasMatch = [...entry.sections].some((s) => s.toLowerCase() === secName.toLowerCase());
+          if (!hasMatch) return;
+        }
+        const st = String(att.status || "").trim().toLowerCase();
+        if (st === "holiday") return;
+        entry.markedToday = true;
+        if (st === "present") {
+          entry.presentToday += 1;
+          totalAttPresent += 1;
+        } else if (st === "absent") {
+          entry.absentToday += 1;
+          totalAttAbsent += 1;
+        } else if (st === "late") {
+          entry.lateToday += 1;
+          totalAttLate += 1;
+        } else if (st.includes("half")) {
+          entry.halfDayToday += 1;
+          totalAttHalfDay += 1;
+        }
+      });
+
+      const assignedClasses = [...classMap.values()]
+        .sort((a, b) => Number(b.isClassTeacher) - Number(a.isClassTeacher) || a.classNum - b.classNum || a.className.localeCompare(b.className))
+        .map((c) => {
+          const totalMarked = c.presentToday + c.absentToday + c.lateToday + c.halfDayToday;
+          return {
+            classId: c.classId,
+            className: c.className,
+            sections: [...c.sections],
+            isClassTeacher: c.isClassTeacher,
+            subjects: [...c.subjects],
+            studentCount: c.studentCount,
+            presentToday: c.presentToday,
+            absentToday: c.absentToday,
+            lateToday: c.lateToday,
+            halfDayToday: c.halfDayToday,
+            totalMarkedToday: totalMarked,
+            markedToday: c.markedToday,
+            attendanceRate: totalMarked > 0 ? Math.round(((c.presentToday + c.lateToday + c.halfDayToday * 0.5) / totalMarked) * 100) : 0,
+          };
+        });
+
+      const myStudentsCount = assignedClasses.reduce((sum, c) => sum + c.studentCount, 0);
+      const totalAttMarked = totalAttPresent + totalAttAbsent + totalAttLate + totalAttHalfDay;
+      const studentAttendanceToday = {
+        present: totalAttPresent,
+        absent: totalAttAbsent,
+        late: totalAttLate,
+        halfDay: totalAttHalfDay,
+        totalMarked: totalAttMarked,
+        totalStudents: myStudentsCount,
+        attendanceMarkedToday: totalAttMarked > 0,
+        rate: totalAttMarked > 0 ? Math.round(((totalAttPresent + totalAttLate + totalAttHalfDay * 0.5) / totalAttMarked) * 100) : 0,
+      };
+
+      const totalSubjectsSet = new Set();
+      assignedClasses.forEach((c) => c.subjects.forEach((s) => totalSubjectsSet.add(s)));
+
+      // Birthdays (prefer teacher's own classes, else school-wide)
+      const birthdayPool = myStudentsDocs.length > 0 ? myStudentsDocs : birthdayFallbackStudents;
+      const birthdayScope = myStudentsDocs.length > 0 ? "my_classes" : "school";
+      const upcomingBirthdays = buildUpcomingBirthdays(
+        birthdayPool.filter((s) => s.dateOfBirth),
+        todayDateKey,
+        5
+      );
+
+      // Homework stats & submissions aggregation
+      const hwIds = homeworkDocs.map((hw) => hw._id);
+      const submissionCountsRaw = hwIds.length
+        ? await HomeworkSubmission.aggregate([
+            { $match: { homework: { $in: hwIds } } },
+            {
+              $group: {
+                _id: { homework: "$homework", status: "$status" },
+                count: { $sum: 1 },
+              },
+            },
+          ]).catch(() => [])
+        : [];
+
+      const hwSubMap = new Map();
+      submissionCountsRaw.forEach((row) => {
+        const hwId = String(row._id?.homework || "");
+        const st = String(row._id?.status || "");
+        const cur = hwSubMap.get(hwId) || { submitted: 0, evaluated: 0, pending: 0 };
+        if (st === "Submitted") cur.submitted += row.count;
+        else if (st === "Evaluated") cur.evaluated += row.count;
+        else if (st === "Pending") cur.pending += row.count;
+        hwSubMap.set(hwId, cur);
+      });
+
+      let hwTotalActive = 0;
+      let hwDueToday = 0;
+      let hwPendingEvaluation = 0;
+
+      const enrichedHomework = homeworkDocs.map((hw) => {
+        const subKey = toDateKey(hw.submission_date);
+        const subs = hwSubMap.get(String(hw._id)) || { submitted: 0, evaluated: 0, pending: 0 };
+        const isActive = String(hw.status || "Active") === "Active";
+        if (isActive) hwTotalActive += 1;
+        if (subKey === todayDateKey) hwDueToday += 1;
+        hwPendingEvaluation += subs.submitted;
+        return {
+          _id: String(hw._id),
+          title: hw.title || "Homework",
+          className: hw.class?.class_text || "",
+          sectionName: hw.section?.name || "",
+          subjectName: hw.subject?.subject_name || "",
+          homeworkDate: hw.homework_date || hw.createdAt,
+          submissionDate: hw.submission_date || null,
+          status: hw.status || "Active",
+          isDueToday: subKey === todayDateKey,
+          isOverdue: Boolean(subKey && subKey < todayDateKey && isActive),
+          submittedCount: subs.submitted + subs.evaluated,
+          evaluatedCount: subs.evaluated,
+          pendingReviewCount: subs.submitted,
+        };
+      });
+
+      const homeworkStats = {
+        totalActive: hwTotalActive,
+        dueToday: hwDueToday,
+        pendingEvaluation: hwPendingEvaluation,
+      };
+
+      // Upcoming exams (ExamSchedule primary, Examination fallback)
+      const assignedClassNameSet = new Set(
+        assignedClasses.map((c) => String(c.className || "").trim().toLowerCase()).filter(Boolean)
+      );
+
+      let examItems = rawUpcomingExamSchedules.map((exam) => {
+        const clsName = String(exam.class || "").trim();
+        return {
+          _id: `${exam.scheduleId}-${exam.subject || "all"}-${toDateKey(exam.date)}`,
+          examName: exam.examName || exam.examType || "Exam",
+          examType: exam.examType || "",
+          className: clsName,
+          section: exam.section || "",
+          subject: exam.subject || "",
+          date: exam.date,
+          startTime: exam.startTime || "",
+          endTime: exam.endTime || "",
+          isMyClass: clsName ? assignedClassNameSet.has(clsName.toLowerCase()) : false,
+        };
+      });
+
+      if (examItems.length === 0 && legacyUpcomingExams.length > 0) {
+        examItems = legacyUpcomingExams
+          .filter((ex) => {
+            const dk = toDateKey(ex.examDate);
+            return dk && dk >= todayDateKey;
+          })
+          .map((ex) => {
+            const clsName = String(ex.class?.class_text || "").trim();
+            return {
+              _id: String(ex._id),
+              examName: ex.examType || "Exam",
+              examType: ex.examType || "",
+              className: clsName,
+              section: "",
+              subject: ex.subject?.subject_name || "",
+              date: new Date(`${toDateKey(ex.examDate)}T00:00:00.000Z`),
+              startTime: "",
+              endTime: "",
+              isMyClass: clsName ? assignedClassNameSet.has(clsName.toLowerCase()) : false,
+            };
+          });
+      }
+
+      const upcomingExams = examItems
+        .sort(
+          (a, b) =>
+            Number(b.isMyClass) - Number(a.isMyClass) ||
+            new Date(a.date).getTime() - new Date(b.date).getTime()
+        )
+        .slice(0, 6);
+
+      // Leave summary (LeaveResource + legacy Leave)
+      const myLeaveRes = leaveResourceDocs
+        .filter((doc) => {
+          const d = doc.data || {};
+          const appId = String(d.applicantId || d.staffId || "").trim();
+          const createdBy = String(doc.createdBy || "").trim();
+          const appName = String(d.applicantName || d.staffName || "").trim().toLowerCase();
+          if (appId && candidateIdSet.has(appId)) return true;
+          if (createdBy && candidateIdSet.has(createdBy)) return true;
+          if (appName && candidateNameSet.has(appName)) return true;
+          return false;
+        })
+        .map((doc) => {
+          const d = doc.data || {};
+          return {
+            _id: String(doc._id),
+            leaveType: d.leaveTypeName || d.leaveType || "Leave",
+            fromDate: d.fromDate || "",
+            toDate: d.toDate || "",
+            days: Number(d.totalDays || d.days || 1) || 1,
+            status: String(doc.status || d.status || "Pending"),
+            reason: d.reason || "",
+            createdAt: doc.createdAt,
+          };
+        });
+
+      const myLegacyLeaves = legacyLeaveDocs.map((doc) => ({
+        _id: String(doc._id),
+        leaveType: doc.leave_type || "Leave",
+        fromDate: toDateKey(doc.from_date),
+        toDate: toDateKey(doc.to_date),
+        days: Number(doc.days || 1) || 1,
+        status: String(doc.status || "Pending"),
+        reason: doc.reason || "",
+        createdAt: doc.createdAt,
+      }));
+
+      const allMyLeaves = [...myLeaveRes, ...myLegacyLeaves].sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      const roleLower = String(identity.profile.role || "").toLowerCase();
+      const allowedDays = leavePolicyDocs.reduce((sum, pol) => {
+        const d = pol.data || {};
+        const roles = Array.isArray(d.roles) ? d.roles.map((r) => String(r || "").toLowerCase()) : [];
+        const applies =
+          roles.length === 0 ||
+          roles.some((r) => r === "all" || r === roleLower || (isTeacherRole && r.includes("teacher")));
+        return applies ? sum + (Number(d.totalDaysAllowed) || 0) : sum;
+      }, 0);
+
+      const leaveSummary = {
+        pending: allMyLeaves.filter((l) => l.status.toLowerCase() === "pending").length,
+        approved: allMyLeaves.filter((l) => l.status.toLowerCase() === "approved").length,
+        rejected: allMyLeaves.filter((l) => l.status.toLowerCase() === "rejected").length,
+        usedDays: allMyLeaves
+          .filter((l) => l.status.toLowerCase() === "approved")
+          .reduce((sum, l) => sum + l.days, 0),
+        allowedDays,
+        recentLeaves: allMyLeaves.slice(0, 4),
+      };
+
+      // Live / upcoming virtual classes
+      const nowMs = Date.now();
+      const liveClasses = onlineClassDocs
+        .filter((doc) => {
+          const d = doc.data || {};
+          if (d.isActive === false) return false;
+          const endMs = d.endDateTime ? new Date(d.endDateTime).getTime() : 0;
+          if (endMs && endMs < nowMs) return false;
+          if (roleUpper === "SCHOOL") return true;
+          const coordIds = Array.isArray(d.coordinatorIds) ? d.coordinatorIds.map(String) : [];
+          const coordNames = Array.isArray(d.coordinatorNames)
+            ? d.coordinatorNames.map((n) => String(n || "").trim().toLowerCase())
+            : [];
+          const matchesTeacher =
+            (doc.createdBy && candidateIdSet.has(String(doc.createdBy))) ||
+            coordIds.some((id) => candidateIdSet.has(id)) ||
+            coordNames.some((n) => candidateNameSet.has(n));
+          const matchesClass = d.classId && assignedClassIds.some((id) => String(id) === String(d.classId));
+          return matchesTeacher || matchesClass;
+        })
+        .map((doc) => {
+          const d = doc.data || {};
+          const startMs = d.startDateTime ? new Date(d.startDateTime).getTime() : 0;
+          const endMs = d.endDateTime ? new Date(d.endDateTime).getTime() : 0;
+          const isLiveNow = Boolean(startMs && endMs && startMs <= nowMs && endMs >= nowMs);
+          return {
+            _id: String(doc._id),
+            meetingName: d.meetingName || "Live Class",
+            className: d.className || "",
+            sectionName: Array.isArray(d.sectionNames) ? d.sectionNames.join(", ") : "",
+            subjectName: d.subjectName || "",
+            startDateTime: d.startDateTime || "",
+            endDateTime: d.endDateTime || "",
+            meetingLink: d.meetingLink || "",
+            classType: d.classType || "",
+            isLiveNow,
+          };
+        })
+        .sort((a, b) => Number(b.isLiveNow) - Number(a.isLiveNow) || new Date(a.startDateTime || 0) - new Date(b.startDateTime || 0))
+        .slice(0, 4);
+
+      const effectiveTeacherView =
+        isTeacherRole || assignedClasses.length > 0 || weeklyPeriodsCount > 0;
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          isTeacherRole: effectiveTeacherView,
+          activeSession,
+          todayDay,
+          workingDays,
+          kpis: {
+            todayClassesCount: todaySchedule.length,
+            weeklyPeriodsCount,
+            assignedClassesCount: assignedClasses.length,
+            subjectsCount: totalSubjectsSet.size,
+            myStudentsCount,
+            activeHomeworkCount: homeworkStats.totalActive,
+            pendingEvaluationCount: homeworkStats.pendingEvaluation,
+            upcomingExamsCount: upcomingExams.length,
+            pendingLeavesCount: leaveSummary.pending,
+            liveClassesCount: liveClasses.length,
+            learningResourcesCount: (Number(studyMaterialCount) || 0) + (Number(academicContentCount) || 0),
+            behaviourLogsThisMonth: Number(behaviourLogsThisMonth) || 0,
+          },
+          assignedClasses,
+          studentAttendanceToday,
+          todaySchedule,
+          fullWeekSchedule,
+          weeklyPeriodsCount,
+          homeworkStats,
+          recentHomework: enrichedHomework.slice(0, 6),
+          upcomingExams,
+          leaveSummary,
+          liveClasses,
+          upcomingBirthdays,
+          birthdayScope,
+          schoolSummary: {
+            totalClasses: Number(allSchoolClassesCount) || 0,
+            totalStudents: Number(allSchoolStudentsCount) || 0,
+          },
+        },
+      });
+    } catch (error) {
+      console.error("Error in getStaffOverview:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Server Error in Getting Staff Overview. Try later",
+      });
+    }
+  },
+
   getStudentDashboard: async (req, res) => {
     try {
-      const School = require("../../model/role/school.model");
-      const Student = require("../../model/role/student.model");
-      const Parent = require("../../model/role/parent.model");
-      const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
-      const StudentFeeAssignment = require("../../model/studentFee/studentFeeAssignment.model");
-      const Homework = require("../../model/homework.model");
-      const Notice = require("../../model/notice.model");
-
       const schoolId = req.user?.schoolId || req.user?.school || req.user?.id || null;
       const userId = req.user?.id || req.user?._id || null;
       const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
@@ -660,63 +1558,230 @@ module.exports = {
           ? { school: schoolId, parentUser: userId }
           : { school: schoolId, studentUser: userId };
 
-      const [schoolDoc, userDoc, admissionDoc] = await Promise.all([
-        schoolId ? School.findById(schoolId).select("school_name school_image address phone").lean() : null,
+      const [schoolDoc, userDoc, initialAdmissionDoc] = await Promise.all([
+        schoolId ? School.findById(schoolId).select("school_name school_image address phone").lean().catch(() => null) : null,
         userId
-          ? (roleUpper === "PARENT" ? Parent : Student).findById(userId).select("-password").lean()
+          ? (roleUpper === "PARENT"
+              ? Parent.findById(userId).select("-password").lean()
+              : Student.findById(userId).select("-password").populate("student_class", "class_text class_num").lean()
+            ).catch(() => null)
           : null,
         schoolId && userId
-          ? StudentAdmission.findOne(admissionFilter).populate("class", "class_text").lean()
+          ? StudentAdmission.findOne(admissionFilter).populate("class", "class_text class_num").lean().catch(() => null)
           : null,
       ]);
 
-      let totalFeeDue = 0;
-      if (admissionDoc?._id && schoolId) {
-        try {
-          const feeDocs = await StudentFeeAssignment.find({
-            school: schoolId,
-            student: admissionDoc._id,
-          })
-            .select("balanceAmount dueAmount netAmount paidAmount")
-            .lean();
-          totalFeeDue = feeDocs.reduce((sum, item) => {
-            if (typeof item.balanceAmount === "number") return sum + Math.max(0, item.balanceAmount);
-            if (typeof item.dueAmount === "number") return sum + Math.max(0, item.dueAmount);
-            const net = Number(item.netAmount || 0);
-            const paid = Number(item.paidAmount || 0);
-            return sum + Math.max(0, net - paid);
-          }, 0);
-        } catch {
-          totalFeeDue = 0;
+      let admissionDoc = initialAdmissionDoc;
+      if (!admissionDoc && schoolId && userDoc) {
+        const fallbackOr = [];
+        if (userDoc.email) fallbackOr.push({ email: userDoc.email });
+        if (userDoc.roll_number) fallbackOr.push({ rollNumber: userDoc.roll_number });
+        if (fallbackOr.length > 0) {
+          admissionDoc = await StudentAdmission.findOne({ school: schoolId, $or: fallbackOr })
+            .populate("class", "class_text class_num")
+            .lean()
+            .catch(() => null);
         }
+      }
+
+      const studentClassId = admissionDoc?.class?._id || userDoc?.student_class?._id || userDoc?.student_class || null;
+      const studentClassName = admissionDoc?.class?.class_text || userDoc?.student_class?.class_text || "";
+
+      // Real Fee Summary from FeeCollection & StudentFeeReceipt
+      let totalFeeDue = 0;
+      let totalFeePaid = 0;
+      if (admissionDoc?._id && schoolId) {
+        const [feeCollections, feeReceipts] = await Promise.all([
+          FeeCollection.find({ school: schoolId, student: admissionDoc._id })
+            .select("balanceAmount dueAmount amount paidAmount netAmount")
+            .lean()
+            .catch(() => []),
+          StudentFeeReceipt.find({ school: schoolId, student: admissionDoc._id, status: { $ne: "Cancelled" } })
+            .select("paidAmount totalPaid amount")
+            .lean()
+            .catch(() => []),
+        ]);
+
+        totalFeeDue = feeCollections.reduce((sum, item) => {
+          if (typeof item.balanceAmount === "number") return sum + Math.max(0, item.balanceAmount);
+          if (typeof item.dueAmount === "number") return sum + Math.max(0, item.dueAmount);
+          const net = Number(item.netAmount ?? item.amount ?? 0);
+          const paid = Number(item.paidAmount || 0);
+          return sum + Math.max(0, net - paid);
+        }, 0);
+
+        totalFeePaid = feeReceipts.reduce((sum, r) => sum + Math.max(0, Number(r.paidAmount ?? r.totalPaid ?? r.amount ?? 0)), 0);
+        if (totalFeePaid === 0 && feeCollections.length > 0) {
+          totalFeePaid = feeCollections.reduce((sum, item) => sum + Math.max(0, Number(item.paidAmount || 0)), 0);
+        }
+      }
+
+      // Real Monthly Attendance Summary
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+      const candidateStudentIds = [...new Set([admissionDoc?._id, userId].filter(Boolean).map((id) => String(id)))]
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+
+      let attendance = { present: 0, absent: 0, leave: 0, total: 0, percentage: 0 };
+      if (schoolId && candidateStudentIds.length > 0) {
+        const attRows = await Attendance.find({
+          school: schoolId,
+          student: { $in: candidateStudentIds },
+          date: { $gte: monthStart, $lte: monthEnd },
+        })
+          .select("status")
+          .lean()
+          .catch(() => []);
+        const present = attRows.filter((r) => /present|p/i.test(String(r.status || ""))).length;
+        const absent = attRows.filter((r) => /absent|a/i.test(String(r.status || ""))).length;
+        const leave = attRows.filter((r) => /leave|l/i.test(String(r.status || ""))).length;
+        const total = attRows.length;
+        const percentage = total > 0 ? Math.round((present / total) * 100) : 0;
+        attendance = { present, absent, leave, total, percentage };
       }
 
       const todayStart = new Date();
       todayStart.setHours(0, 0, 0, 0);
+      const todayKey = getTodayDateString();
 
       const hwFilter = { school: schoolId };
-      if (admissionDoc?.class?._id) hwFilter.class = admissionDoc.class._id;
+      if (studentClassId) hwFilter.class = studentClassId;
 
-      const [recentHomework, upcomingEvents, upcomingHolidays, notices] = await Promise.all([
-        schoolId
-          ? Homework.find(hwFilter).sort({ createdAt: -1 }).limit(5).select("title subject dueDate createdAt").lean().catch(() => [])
-          : [],
-        schoolId
-          ? Event.find({ school: schoolId, startDate: { $gte: todayStart } }).sort({ startDate: 1 }).limit(5).select("title startDate eventType").lean().catch(() => [])
-          : [],
-        schoolId
-          ? Holiday.find({ school: schoolId, startDate: { $gte: todayStart } }).sort({ startDate: 1 }).limit(5).select("title startDate endDate").lean().catch(() => [])
-          : [],
-        schoolId
-          ? Notice.find({ school: schoolId }).sort({ createdAt: -1 }).limit(5).select("title message audience createdAt").lean().catch(() => [])
-          : [],
-      ]);
+      const scheduleFilter = { school: schoolId };
+      if (studentClassName) {
+        scheduleFilter.className = new RegExp(`^${String(studentClassName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+      }
+
+      const [hwDocs, commHwDocs, eventDocs, commEventDocs, commHolidayDocs, noticeDocs, commCircularDocs, examSchedules] =
+        await Promise.all([
+          schoolId
+            ? Homework.find(hwFilter).sort({ createdAt: -1 }).limit(5).select("title subject dueDate createdAt").lean().catch(() => [])
+            : [],
+          schoolId
+            ? Communication.find({ school: schoolId, resource: "homework" }).sort({ createdAt: -1 }).limit(5).lean().catch(() => [])
+            : [],
+          schoolId
+            ? Event.find({ school: schoolId, status: { $nin: ["cancelled", "Cancelled"] }, date: { $gte: todayStart } })
+                .sort({ date: 1 })
+                .limit(5)
+                .select("title date location category")
+                .lean()
+                .catch(() => [])
+            : [],
+          schoolId
+            ? Communication.find({ school: schoolId, resource: "events" }).sort({ createdAt: -1 }).limit(20).lean().catch(() => [])
+            : [],
+          schoolId
+            ? Communication.find({ school: schoolId, resource: "holidays" }).sort({ createdAt: -1 }).limit(20).lean().catch(() => [])
+            : [],
+          schoolId
+            ? Notice.find({ school: schoolId }).sort({ createdAt: -1 }).limit(5).select("title message audience createdAt").lean().catch(() => [])
+            : [],
+          schoolId
+            ? Communication.find({ school: schoolId, resource: "circular" }).sort({ createdAt: -1 }).limit(5).lean().catch(() => [])
+            : [],
+          schoolId
+            ? ExamSchedule.find(scheduleFilter).sort({ createdAt: -1 }).limit(20).lean().catch(() => [])
+            : [],
+        ]);
+
+      const recentHomework = [
+        ...hwDocs.map((h) => ({
+          _id: String(h._id),
+          title: h.title || h.subject || "Homework",
+          subject: h.subject || "",
+          dueDate: h.dueDate || null,
+          createdAt: h.createdAt || null,
+        })),
+        ...commHwDocs.map((rec) => {
+          const d = rec.data || {};
+          return {
+            _id: String(rec._id),
+            title: d.title || d.subject || d.homeworkTitle || "Homework",
+            subject: d.subject || "",
+            dueDate: d.submissionDate || d.dueDate || null,
+            createdAt: rec.createdAt || null,
+          };
+        }),
+      ]
+        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+        .slice(0, 5);
+
+      const upcomingEvents = [
+        ...eventDocs.map((ev) => ({
+          _id: String(ev._id),
+          title: ev.title || "School Event",
+          startDate: ev.date || null,
+          location: ev.location || "",
+          eventType: ev.category || "event",
+        })),
+        ...commEventDocs
+          .map((rec) => {
+            const d = rec.data || {};
+            const dateText = String(d.fromDate || d.date || "").trim();
+            if (!dateText) return null;
+            const dt = new Date(`${dateText.slice(0, 10)}T00:00:00.000Z`);
+            if (Number.isNaN(dt.getTime()) || dt < todayStart) return null;
+            return {
+              _id: String(rec._id),
+              title: d.eventName || d.title || "School Event",
+              startDate: dt,
+              location: d.location || "",
+              eventType: "event",
+            };
+          })
+          .filter(Boolean),
+      ]
+        .sort((a, b) => new Date(a.startDate || 0) - new Date(b.startDate || 0))
+        .slice(0, 5);
+
+      const upcomingHolidays = commHolidayDocs
+        .map((rec) => {
+          const d = rec.data || {};
+          const fromText = String(d.fromDate || d.date || d.startDate || "").trim();
+          if (!fromText) return null;
+          const dt = new Date(`${fromText.slice(0, 10)}T00:00:00.000Z`);
+          if (Number.isNaN(dt.getTime()) || dt < todayStart) return null;
+          return {
+            _id: String(rec._id),
+            title: d.holidayName || d.title || d.name || "Holiday",
+            startDate: dt,
+            endDate: d.toDate || d.endDate || null,
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => new Date(a.startDate || 0) - new Date(b.startDate || 0))
+        .slice(0, 5);
+
+      const notices = [
+        ...noticeDocs.map((n) => ({
+          _id: String(n._id),
+          title: n.title || "Notice",
+          message: n.message || "",
+          createdAt: n.createdAt || null,
+        })),
+        ...commCircularDocs.map((rec) => {
+          const d = rec.data || {};
+          return {
+            _id: String(rec._id),
+            title: d.title || d.subject || "Circular",
+            message: d.message || d.description || "",
+            createdAt: rec.createdAt || null,
+          };
+        }),
+      ]
+        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+        .slice(0, 5);
+
+      const upcomingExams = buildUpcomingExamsFromSchedules(examSchedules, todayKey, 5);
 
       const studentName = admissionDoc
         ? `${admissionDoc.firstName || ""} ${admissionDoc.lastName || ""}`.trim()
-        : userDoc?.name || req.user?.name || "Student";
-      const classLabel = admissionDoc?.class?.class_text
-        ? `${admissionDoc.class.class_text}${admissionDoc.section ? ` - ${admissionDoc.section}` : ""}`
+        : userDoc?.name || req.user?.name || req.user?.username || "Student";
+      const classLabel = studentClassName
+        ? `${studentClassName}${admissionDoc?.section ? ` - ${admissionDoc.section}` : ""}`
         : "";
 
       return res.status(200).json({
@@ -727,8 +1792,8 @@ module.exports = {
             name: studentName,
             admissionNo: admissionDoc?.admissionNo || "",
             className: classLabel,
-            rollNumber: admissionDoc?.rollNumber || "",
-            fatherName: admissionDoc?.fatherName || "",
+            rollNumber: admissionDoc?.rollNumber || userDoc?.roll_number || "",
+            fatherName: admissionDoc?.fatherName || userDoc?.guardian || "",
             photo: admissionDoc?.photo || userDoc?.student_image || "",
             email: userDoc?.email || req.user?.email || "",
             role: roleUpper || "STUDENT",
@@ -738,10 +1803,13 @@ module.exports = {
             image: schoolDoc?.school_image || "",
           },
           totalFeeDue,
+          totalFeePaid,
+          attendance,
           recentHomework,
           upcomingEvents,
           upcomingHolidays,
           notices,
+          upcomingExams,
         },
       });
     } catch (error) {
@@ -767,16 +1835,18 @@ module.exports = {
       const now = new Date();
       const firstDay = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0));
       const lastDay = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999));
+      const monthLabel = now.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+      const todayDateKey = getTodayDateString();
 
       let attendanceRecords = [];
       if (roleUpper === "STUDENT" || roleUpper === "PARENT") {
-        const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
+        const StudentAdmissionModel = require("../../model/studentInformation/studentAdmission.model");
         const admissionFilter =
           roleUpper === "PARENT"
             ? { school: schoolId, parentUser: staffId }
             : { school: schoolId, studentUser: staffId };
         const admission = schoolId && staffId
-          ? await StudentAdmission.findOne(admissionFilter).select("_id studentUser").lean()
+          ? await StudentAdmissionModel.findOne(admissionFilter).select("_id studentUser").lean()
           : null;
         const idCandidates = [staffId, admission?._id, admission?.studentUser].filter(Boolean);
         if (idCandidates.length) {
@@ -789,76 +1859,102 @@ module.exports = {
             .lean();
         }
       } else {
-        const HumanResource = require("../../model/humanResource.model");
+        const identity = await resolveStaffIdentity(req);
         const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-`;
+        const candidateIdSet = new Set(identity.candidateIds);
+        const candidateNameSet = new Set(identity.candidateNamesLower);
 
-        // Resolve matching HumanResource staff record(s) for this logged-in user
-        const userEmail = String(req.user?.email || "").trim().toLowerCase();
-        const userUsername = String(req.user?.username || "").trim().toLowerCase();
-        const userName = String(req.user?.name || req.user?.owner_name || "").trim().toLowerCase();
-
-        const staffRecords = await HumanResource.find({
-          school: schoolId,
-          resource: { $in: ["add-staff", "manage-staff"] },
+        const hrAttAll = await HumanResource.find({
+          school: identity.schoolId || schoolId,
+          resource: "staff-attendance",
         })
-          .select("_id data.email data.username data.name data.firstName data.lastName")
-          .lean();
+          .select("data createdAt")
+          .lean()
+          .catch(() => []);
 
-        const matchedStaffIds = staffRecords
-          .filter((s) => {
-            const d = s.data || {};
-            if (staffId && String(s._id) === String(staffId)) return true;
-            const sEmail = String(d.email || "").trim().toLowerCase();
-            const sUsername = String(d.username || "").trim().toLowerCase();
-            const sName = String(d.name || `${d.firstName || ""} ${d.lastName || ""}`.trim()).trim().toLowerCase();
-            if (userEmail && sEmail && sEmail === userEmail) return true;
-            if (userUsername && sUsername && sUsername === userUsername) return true;
-            if (userName && sName && sName === userName) return true;
-            return false;
-          })
-          .map((s) => String(s._id));
-
-        const staffIdCandidates = [...new Set([String(staffId || ""), ...matchedStaffIds].filter(Boolean))];
-
-        const hrAttDocs = staffIdCandidates.length
-          ? await HumanResource.find({
-              school: schoolId,
-              resource: "staff-attendance",
-              "data.date": { $regex: `^${monthPrefix}` },
-              "data.staffId": { $in: staffIdCandidates },
-            })
-              .select("data.status data.date")
-              .lean()
-          : [];
+        const hrAttDocs = hrAttAll.filter((doc) => {
+          const d = doc.data || {};
+          const rawDate = String(d.date || "").trim();
+          let inMonth = false;
+          if (rawDate.startsWith(monthPrefix)) {
+            inMonth = true;
+          } else {
+            const parsed = new Date(rawDate || doc.createdAt);
+            if (!Number.isNaN(parsed.getTime())) {
+              inMonth = parsed.getFullYear() === now.getFullYear() && parsed.getMonth() === now.getMonth();
+            }
+          }
+          if (!inMonth) return false;
+          const sid = String(d.staffId || "").trim();
+          const sname = String(d.staffName || d.name || "").trim().toLowerCase();
+          if (sid && candidateIdSet.has(sid)) return true;
+          if (sname && candidateNameSet.has(sname)) return true;
+          return false;
+        });
 
         if (hrAttDocs.length > 0) {
           attendanceRecords = hrAttDocs.map((doc) => ({
             status: doc.data?.status || "",
-            date: doc.data?.date || "",
+            date: toDateKey(doc.data?.date || doc.createdAt),
+            checkIn: doc.data?.checkIn || "",
+            checkOut: doc.data?.checkOut || "",
           }));
-        } else {
+        } else if (identity.candidateObjectIds.length) {
           // Fallback to legacy Attendance collection if present
-          attendanceRecords = await Attendance.find({
-            school: schoolId,
-            userId: staffId,
+          const legacyRecords = await Attendance.find({
+            school: identity.schoolId || schoolId,
+            userId: { $in: identity.candidateObjectIds },
             userType: { $in: ["Teacher", "Staff"] },
             date: { $gte: firstDay, $lte: lastDay },
           })
             .select("status date")
-            .lean();
+            .lean()
+            .catch(() => []);
+          attendanceRecords = legacyRecords.map((r) => ({
+            status: r.status || "",
+            date: toDateKey(r.date),
+            checkIn: "",
+            checkOut: "",
+          }));
         }
       }
 
+      // Deduplicate by date (latest record wins)
+      const byDate = new Map();
+      attendanceRecords.forEach((r) => {
+        const dk = toDateKey(r.date) || String(r.date || "");
+        if (dk) byDate.set(dk, r);
+      });
+      const normalizedRecords = [...byDate.values()].sort((a, b) =>
+        String(b.date || "").localeCompare(String(a.date || ""))
+      );
+
       // Calculate stats (case-insensitive)
       const norm = (s) => String(s || "").trim().toLowerCase();
-      const present = attendanceRecords.filter((r) => norm(r.status) === "present").length;
-      const absent = attendanceRecords.filter((r) => norm(r.status) === "absent").length;
-      const leave = attendanceRecords.filter(
+      const present = normalizedRecords.filter((r) => norm(r.status) === "present").length;
+      const absent = normalizedRecords.filter((r) => norm(r.status) === "absent").length;
+      const leave = normalizedRecords.filter(
         (r) => norm(r.status) === "leave" || norm(r.status) === "on leave"
       ).length;
-      const total = attendanceRecords.length;
+      const halfDay = normalizedRecords.filter(
+        (r) => norm(r.status) === "half day" || norm(r.status) === "halfday"
+      ).length;
+      const late = normalizedRecords.filter((r) => norm(r.status) === "late").length;
+      const total = present + absent + leave + halfDay + late;
 
-      const percentage = total > 0 ? Math.round((present / total) * 100) : 0;
+      const percentage =
+        total > 0 ? Math.round(((present + late + halfDay * 0.5) / total) * 100) : 0;
+
+      const todayRec = byDate.get(todayDateKey);
+      const todayStatus = todayRec?.status || "";
+      const todayCheckIn = todayRec?.checkIn || "";
+      const todayCheckOut = todayRec?.checkOut || "";
+      const recentRecords = normalizedRecords.slice(0, 7).map((r) => ({
+        date: r.date,
+        status: r.status,
+        checkIn: r.checkIn || "",
+        checkOut: r.checkOut || "",
+      }));
 
       res.status(200).json({
         success: true,
@@ -867,7 +1963,14 @@ module.exports = {
           present,
           absent,
           leave,
+          halfDay,
+          late,
           total,
+          monthLabel,
+          todayStatus,
+          todayCheckIn,
+          todayCheckOut,
+          recentRecords,
         },
       });
     } catch (error) {
@@ -892,13 +1995,15 @@ module.exports = {
       const [schoolEvents, communicationEvents] = await Promise.all([
         Event.find({
           school: schoolId,
-          date: { $gte: today },
+          $or: [{ date: { $gte: today } }, { endDate: { $gte: today } }],
           status: { $nin: ["cancelled", "Cancelled"] },
+          category: { $ne: "holiday" },
         })
-          .select("title date description")
+          .select("title date endDate time location category description")
           .sort({ date: 1 })
-          .limit(5)
-          .lean(),
+          .limit(6)
+          .lean()
+          .catch(() => []),
         Communication.find({
           school: schoolId,
           resource: "events",
@@ -907,24 +2012,39 @@ module.exports = {
           $or: [
             { "data.fromDate": { $gte: todayDate } },
             { "data.toDate": { $gte: todayDate } },
+            { "data.date": { $gte: todayDate } },
           ],
         })
           .select("data")
           .sort({ "data.fromDate": 1 })
-          .limit(5)
-          .lean(),
+          .limit(6)
+          .lean()
+          .catch(() => []),
       ]);
       const events = [
-        ...schoolEvents,
+        ...schoolEvents.map((ev) => ({
+          _id: String(ev._id),
+          title: ev.title || "Event",
+          date: ev.date,
+          endDate: ev.endDate || ev.date,
+          time: ev.time || "",
+          location: ev.location || "",
+          category: ev.category || "Event",
+          description: ev.description || "",
+        })),
         ...communicationEvents.map((record) => ({
-          _id: record._id,
+          _id: String(record._id),
           title: record.data?.eventName || record.data?.title || "Event",
-          date: record.data?.fromDate || record.data?.toDate,
+          date: record.data?.fromDate || record.data?.date || record.data?.toDate,
+          endDate: record.data?.toDate || record.data?.fromDate || record.data?.date,
+          time: record.data?.startTime || "",
+          location: record.data?.location || record.data?.venue || "",
+          category: record.data?.eventType || record.data?.category || "Event",
           description: record.data?.description || "",
         })),
       ]
         .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-        .slice(0, 5);
+        .slice(0, 6);
 
       res.status(200).json({
         success: true,
@@ -946,27 +2066,66 @@ module.exports = {
   getUpcomingHolidays: async (req, res) => {
     try {
       const schoolId = req.user.schoolId;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
       const todayDate = getTodayDateString();
-      const communicationHolidays = await Communication.find({
-        school: schoolId,
-        resource: "holidays",
-        status: "Active",
-        "data.status": { $ne: "Inactive" },
-        $or: [
-          { "data.fromDate": { $gte: todayDate } },
-          { "data.toDate": { $gte: todayDate } },
-        ],
-      })
-        .select("data")
-        .sort({ "data.fromDate": 1 })
-        .limit(5)
-        .lean();
-      const holidays = communicationHolidays.map((record) => ({
-        _id: record._id,
-        title: record.data?.holidayName || record.data?.title || "Holiday",
-        date: record.data?.fromDate || record.data?.toDate,
-        description: record.data?.description || "",
-      }));
+      const [communicationHolidays, eventHolidays] = await Promise.all([
+        Communication.find({
+          school: schoolId,
+          resource: "holidays",
+          status: "Active",
+          "data.status": { $ne: "Inactive" },
+          $or: [
+            { "data.fromDate": { $gte: todayDate } },
+            { "data.toDate": { $gte: todayDate } },
+            { "data.date": { $gte: todayDate } },
+          ],
+        })
+          .select("data")
+          .sort({ "data.fromDate": 1 })
+          .limit(6)
+          .lean()
+          .catch(() => []),
+        Event.find({
+          school: schoolId,
+          category: "holiday",
+          status: { $nin: ["cancelled", "Cancelled"] },
+          $or: [{ date: { $gte: today } }, { endDate: { $gte: today } }],
+        })
+          .select("title date endDate description")
+          .sort({ date: 1 })
+          .limit(6)
+          .lean()
+          .catch(() => []),
+      ]);
+
+      const merged = [
+        ...communicationHolidays.map((record) => ({
+          _id: String(record._id),
+          title: record.data?.holidayName || record.data?.title || "Holiday",
+          date: record.data?.fromDate || record.data?.date || record.data?.toDate,
+          endDate: record.data?.toDate || record.data?.fromDate || record.data?.date,
+          description: record.data?.description || "",
+        })),
+        ...eventHolidays.map((ev) => ({
+          _id: String(ev._id),
+          title: ev.title || "Holiday",
+          date: toDateKey(ev.date),
+          endDate: toDateKey(ev.endDate || ev.date),
+          description: ev.description || "",
+        })),
+      ];
+
+      const seen = new Set();
+      const holidays = merged
+        .filter((h) => {
+          const key = `${String(h.title || "").trim().toLowerCase()}|${toDateKey(h.date)}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+        .slice(0, 6);
 
       res.status(200).json({
         success: true,
@@ -988,37 +2147,49 @@ module.exports = {
   getRecentNotices: async (req, res) => {
     try {
       const schoolId = req.user.schoolId;
-      const limit = parseInt(req.query.limit) || 5;
+      const limit = parseInt(req.query.limit, 10) || 6;
+      const roleUpper = String(req.user?.portalRole || req.user?.role || "").trim().toUpperCase();
+      const isStudentOrParent = roleUpper === "STUDENT" || roleUpper === "PARENT";
+
+      const allowedNoticeAudiences = isStudentOrParent
+        ? new Set(["student", "parent", "all", "both", ""])
+        : new Set(["teacher", "staff", "teachers", "all", "both", ""]);
+      const allowedCircularAudiences = isStudentOrParent
+        ? new Set(["student", "students", "parent", "parents", "all", "both", ""])
+        : new Set(["staff", "teacher", "teachers", "all", "both", ""]);
+
       const [legacyNotices, circularRecords] = await Promise.all([
-        (async () => {
-          try {
-            const Notice = require("../../model/notice.model");
-            return await Notice.find({ school: schoolId, audience: "teacher" })
-              .select("title message date createdAt")
-              .sort({ date: -1, createdAt: -1 })
-              .lean();
-          } catch (error) {
-            return [];
-          }
-        })(),
+        Notice.find({ school: schoolId })
+          .select("title message audience date createdAt")
+          .sort({ date: -1, createdAt: -1 })
+          .limit(30)
+          .lean()
+          .catch(() => []),
         Communication.find({
           school: schoolId,
           resource: "circular",
-        }).sort({ createdAt: -1 }).lean(),
+        })
+          .sort({ createdAt: -1 })
+          .limit(30)
+          .lean()
+          .catch(() => []),
       ]);
 
-      const legacyItems = legacyNotices.map((notice) => ({
-        _id: String(notice._id),
-        title: notice.title || "Notice",
-        description: notice.message || "",
-        createdAt: notice.date || notice.createdAt,
-        type: "notice",
-      }));
+      const legacyItems = legacyNotices
+        .filter((notice) => allowedNoticeAudiences.has(String(notice.audience || "").trim().toLowerCase()))
+        .map((notice) => ({
+          _id: String(notice._id),
+          title: notice.title || "Notice",
+          description: notice.message || "",
+          createdAt: notice.date || notice.createdAt,
+          type: "notice",
+        }));
 
       const circularItems = circularRecords
         .filter((record) => {
           const data = record.data || {};
-          if ((data.audience || "student") !== "staff") return false;
+          const aud = String(data.audience || "").trim().toLowerCase();
+          if (!allowedCircularAudiences.has(aud)) return false;
           if ((data.status || record.status || "Active") !== "Active") return false;
           return true;
         })
@@ -1026,7 +2197,7 @@ module.exports = {
           const data = record.data || {};
           return {
             _id: String(record._id),
-            title: "Staff Circular",
+            title: data.title || data.subject || (isStudentOrParent ? "School Circular" : "Staff Circular"),
             description: data.message || "",
             createdAt: record.createdAt,
             type: "circular",

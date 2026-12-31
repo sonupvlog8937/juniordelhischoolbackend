@@ -148,8 +148,12 @@ app.get("/api/health", (req, res) => {
 });
 
 // MONGODB CONNECTION
-mongoose.connect(process.env.MONGODB).then(db=>{
-    console.log("MongoDb is Connected Successfully.")
+const { syncTeacherAcademicsAndCurriculumPermissions } = require("./services/rbacSeed.service");
+mongoose.connect(process.env.MONGODB).then(async () => {
+    console.log("MongoDb is Connected Successfully.");
+    await syncTeacherAcademicsAndCurriculumPermissions().catch((err) => {
+        console.error("Teacher RBAC sync failed:", err.message);
+    });
 }).catch(e=>{
     console.log("MongoDb Error",e)
 })

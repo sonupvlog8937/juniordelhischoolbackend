@@ -5,6 +5,8 @@ const controller = require("../controller/behaviour.controller");
 const router = express.Router();
 const roles = ["SCHOOL", "VICEADMIN", "VICE_ADMIN", "ACCOUNTANT", "RECEPTIONIST", "TEACHER", "PARENT", "STUDENT"];
 
+router.get("/my-dashboard", authMiddleware(roles), controller.getMyDashboard);
+router.get("/my-tickets", authMiddleware(roles), controller.getMyTickets);
 router.get("/dashboard", authMiddleware(roles), controller.getDashboard);
 router.get("/dashboard/students", authMiddleware(roles), controller.getDashboardStudents);
 router.get("/quick-log/options", authMiddleware(roles), controller.getQuickLogOptions);

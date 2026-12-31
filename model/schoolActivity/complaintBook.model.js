@@ -6,6 +6,9 @@ const complaintBookSchema = new mongoose.Schema(
     school:        { type: mongoose.Schema.ObjectId, ref: "School", required: true, index: true },
     complaintNo:   { type: Number }, // auto-incremented per school
     userLabel:     { type: String, trim: true, default: "" },
+    studentId:     { type: mongoose.Schema.ObjectId, index: true },
+    createdBy:     { type: mongoose.Schema.ObjectId, index: true },
+    admissionNo:   { type: String, trim: true, default: "" },
     name:          { type: String, required: true, trim: true },
     phone:         { type: String, trim: true, default: "" },
     grade:         { type: String, trim: true, default: "" },

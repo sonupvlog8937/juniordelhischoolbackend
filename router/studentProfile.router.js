@@ -11,7 +11,13 @@ router.get("/dashboard", authMiddleware(roles), controller.dashboard);
 router.get("/stats", authMiddleware(roles), controller.stats);
 router.get("/student/:studentId/annual", authMiddleware(roles), controller.annual);
 router.get("/student/:studentId/cv", authMiddleware(roles), controller.cv);
+router.get("/my-annual", authMiddleware(roles), controller.myAnnualProfile);
+router.get("/my-cv", authMiddleware(roles), controller.myCV);
+router.get("/my-sports-report", authMiddleware(roles), controller.mySportsReport);
 router.get("/my-entries", authMiddleware(roles), controller.myEntries);
+router.post("/my-entries", authMiddleware(roles), controller.createMyEntry);
+router.put("/my-entries/:id", authMiddleware(roles), controller.updateMyEntry);
+router.delete("/my-entries/:id", authMiddleware(roles), controller.deleteMyEntry);
 router.post("/:resource/:id/review", authMiddleware(roles), controller.review);
 
 router.get("/:resource", authMiddleware(roles), controller.list);

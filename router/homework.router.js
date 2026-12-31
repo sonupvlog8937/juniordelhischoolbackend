@@ -11,8 +11,10 @@ router.get("/communicate/:id", authMiddleware(["SCHOOL", "TEACHER"]), homeworkCo
 router.put("/communicate/:id", authMiddleware(["SCHOOL", "TEACHER"]), homeworkController.updateCommunicateHomework);
 router.delete("/communicate/:id", authMiddleware(["SCHOOL", "TEACHER"]), homeworkController.deleteCommunicateHomework);
 router.post("/create", authMiddleware(["SCHOOL", "TEACHER"]), homeworkController.createHomework);
-router.get("/all", authMiddleware(["SCHOOL", "TEACHER", "STUDENT"]), homeworkController.getAllHomework);
-router.get("/:id", authMiddleware(["SCHOOL", "TEACHER", "STUDENT"]), homeworkController.getHomeworkById);
+router.get("/my", authMiddleware(["SCHOOL", "VICE_ADMIN", "VICEADMIN", "TEACHER", "STUDENT", "PARENT"]), homeworkController.getMyHomework);
+router.post("/my/submit", authMiddleware(["SCHOOL", "STUDENT", "PARENT"]), homeworkController.submitMyHomework);
+router.get("/all", authMiddleware(["SCHOOL", "TEACHER", "STUDENT", "PARENT"]), homeworkController.getAllHomework);
+router.get("/:id", authMiddleware(["SCHOOL", "TEACHER", "STUDENT", "PARENT"]), homeworkController.getHomeworkById);
 router.put("/:id", authMiddleware(["SCHOOL", "TEACHER"]), homeworkController.updateHomework);
 router.delete("/:id", authMiddleware(["SCHOOL", "TEACHER"]), homeworkController.deleteHomework);
 
