@@ -403,9 +403,17 @@ const compareNumericField = (a, b, primaryField, sortDir) => {
   const sb = String(b[primaryField] ?? '').trim();
   if (sa !== sb) return sa.localeCompare(sb, undefined, { numeric: true }) * sortDir;
 
-  const admA = extractNumericKey(a.admissionNo);
-  const admB = extractNumericKey(b.admissionNo);
-  if (admA !== admB) return admA - admB;
+  const secondaryField = primaryField === 'rollNumber' ? 'admissionNo' : 'rollNumber';
+  const secA = extractNumericKey(a[secondaryField]);
+  const secB = extractNumericKey(b[secondaryField]);
+  const secAMissing = secA === Number.POSITIVE_INFINITY;
+  const secBMissing = secB === Number.POSITIVE_INFINITY;
+  if (secAMissing !== secBMissing) return secAMissing ? 1 : -1;
+  if (secA !== secB) return (secA - secB) * sortDir;
+
+  const secSa = String(a[secondaryField] ?? '').trim();
+  const secSb = String(b[secondaryField] ?? '').trim();
+  if (secSa !== secSb) return secSa.localeCompare(secSb, undefined, { numeric: true }) * sortDir;
 
   const nameA = String(a.firstName || '').trim().toLowerCase();
   const nameB = String(b.firstName || '').trim().toLowerCase();
