@@ -193,9 +193,79 @@ const deleteFromCloudinary = async (imageUrl) => {
   });
 };
 
+/**
+ * Upload a base64 Data URL directly to Cloudinary (no local temp file).
+ * @param {string} dataUrl - Base64 data URL (e.g., "data:image/jpeg;base64,...")
+ * @param {string} folder - Cloudinary folder name (e.g., 'students')
+ * @param {string} resourceType - Cloudinary resource type ('image', 'video', 'raw')
+ * @returns {Promise<string>} - Cloudinary secure URL
+ */
+const uploadDataUrlToCloudinary = async (dataUrl, folder = "uploads", resourceType = "image") => {
+  validateConfig();
+  const cleanUrl = String(dataUrl || "").trim();
+  if (!/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(cleanUrl)) {
+    throw new Error("Invalid base64 data URL provided for Cloudinary upload.");
+  }
+  const uploadType = ["image", "video", "raw"].includes(resourceType) ? resourceType : "image";
+
+  return new Promise((resolve, reject) => {
+    try {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const cloudinaryFolder = `school-management-system/${folder}`;
+      const signature = createSignature({ folder: cloudinaryFolder, timestamp });
+
+      const formData = new FormData();
+      formData.append("file", cleanUrl);
+      formData.append("api_key", apiKey);
+      formData.append("timestamp", String(timestamp));
+      formData.append("folder", cloudinaryFolder);
+      formData.append("signature", signature);
+
+      formData.submit(
+        `https://api.cloudinary.com/v1_1/${cloudName}/${uploadType}/upload`,
+        (err, res) => {
+          if (err) {
+            return reject(new Error(`Cloudinary upload failed: ${err.message}`));
+          }
+
+          let body = "";
+          res.on("data", (chunk) => {
+            body += chunk;
+          });
+
+          res.on("end", () => {
+            try {
+              const payload = JSON.parse(body);
+              if (res.statusCode !== 200) {
+                return reject(
+                  new Error(payload?.error?.message || "Cloudinary upload failed.")
+                );
+              }
+              console.log("✅ Data URL image uploaded to Cloudinary:", payload.secure_url);
+              resolve(payload.secure_url);
+            } catch (parseError) {
+              reject(new Error(`Failed to parse Cloudinary response: ${parseError.message}`));
+            }
+          });
+
+          res.on("error", (resError) => {
+            reject(new Error(`Cloudinary response error: ${resError.message}`));
+          });
+        }
+      );
+    } catch (error) {
+      reject(new Error(`Cloudinary upload failed: ${error.message}`));
+    }
+  });
+};
+
 // Legacy function names for backward compatibility
 const uploadStudentImage = async (filePath) => {
   return uploadToCloudinary(filePath, "students");
+};
+
+const uploadStudentPhotoDataUrl = async (dataUrl) => {
+  return uploadDataUrlToCloudinary(dataUrl, "students", "image");
 };
 
 const deleteStudentImage = async (publicId) => {
@@ -204,7 +274,9 @@ const deleteStudentImage = async (publicId) => {
 
 module.exports = {
   uploadToCloudinary,
+  uploadDataUrlToCloudinary,
   deleteFromCloudinary,
   uploadStudentImage,
+  uploadStudentPhotoDataUrl,
   deleteStudentImage,
 };

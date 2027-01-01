@@ -1,9 +1,8 @@
 require("dotenv").config();
 const formidable = require("formidable");
-const fs = require("fs");
-const path = require("path");
 const bcrypt = require("bcryptjs")
 const jwt = require('jsonwebtoken');
+const { uploadToCloudinary } = require("../utils/cloudinaryUpload");
 
 const jwtSecret = process.env.JWTSECRET;
 
@@ -22,61 +21,48 @@ module.exports = {
     },
     register: async (req, res) => {
         const form = new formidable.IncomingForm();
-        const schoolId = req.user.schoolId;
-        form.parse(req, (err, fields, files) => {
-            User.find({ email: fields.email }).then(resp => {
+        form.parse(req, async (err, fields, files) => {
+            if (err) {
+                return res.status(400).json({ success: false, message: "Invalid form data." });
+            }
+            try {
+                const emailVal = Array.isArray(fields.email) ? fields.email[0] : fields.email;
+                const resp = await User.find({ email: emailVal });
                 if (resp.length > 0) {
-                    res.status(500).json({ success: false, message: "Email Already Exist!" })
-                } else {
-
-                    const photo = files.image[0];
-                    let oldPath = photo.filepath;
-                    let originalFileName = photo.originalFilename.replace(" ", "_")
-
-                    let newPath = path.join(__dirname, '../../movie casting/public/images/uploaded/user', '/', originalFileName)
-
-                    let photoData = fs.readFileSync(oldPath);
-                    fs.writeFile(newPath, photoData, function (err) {
-                        if (err) console.log(err);
-
-                        var salt = bcrypt.genSaltSync(10);
-                        var hashPassword = bcrypt.hashSync(fields.password[0], salt);
-
-                        console.log(fields,"Fields")
-                        const newUser = new User({
-                            email: fields.email[0],
-                            name: fields.username[0],
-                            password: hashPassword,
-                            country: fields.country[0],
-                            image_url: originalFileName[0],
-                            eye_color: fields.eye_color[0],
-                            hair_color: fields.hair_color[0],
-                            height: fields.height[0],
-                            weight: fields.height[0],
-                            age: fields.age[0],
-                            gender: fields.gender[0],
-                            
-
-                        })
-
-                        newUser.save().then(savedData => {
-                            console.log("Date saved", savedData);
-                            res.status(200).json({ success: true, data: savedData, message:"User is Registered Successfully." })
-                        }).catch(e => {
-                            console.log("ERRORO in Register", e)
-                            res.status(500).json({ success: false, message: "Failed Registration." })
-                        })
-
-                    })
-
-
+                    return res.status(409).json({ success: false, message: "Email Already Exist!" });
                 }
-            })
 
-        })
+                const photo = Array.isArray(files.image) ? files.image[0] : files.image;
+                let imageUrl = "";
+                if (photo?.filepath) {
+                    imageUrl = await uploadToCloudinary(photo.filepath, "users", "image");
+                }
 
+                const getField = (name) => (Array.isArray(fields[name]) ? fields[name][0] : fields[name]);
+                const salt = bcrypt.genSaltSync(10);
+                const hashPassword = bcrypt.hashSync(String(getField("password") || ""), salt);
 
+                const newUser = new User({
+                    email: emailVal,
+                    name: getField("username"),
+                    password: hashPassword,
+                    country: getField("country"),
+                    image_url: imageUrl,
+                    eye_color: getField("eye_color"),
+                    hair_color: getField("hair_color"),
+                    height: getField("height"),
+                    weight: getField("weight") || getField("height"),
+                    age: getField("age"),
+                    gender: getField("gender"),
+                });
 
+                const savedData = await newUser.save();
+                return res.status(200).json({ success: true, data: savedData, message: "User is Registered Successfully." });
+            } catch (e) {
+                console.error("ERROR in Register", e);
+                return res.status(500).json({ success: false, message: e.message || "Failed Registration." });
+            }
+        });
     },
     login: async (req, res) => {
         User.find({ email: req.body.email }).then(resp => {

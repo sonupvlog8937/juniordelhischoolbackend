@@ -18,7 +18,22 @@ const Parent = require('../../model/role/parent.model');
 const RbacRole = require('../../model/rbac/Role.model');
 const RbacUserRoleAssignment = require('../../model/rbac/UserRoleAssignment.model');
 const { seedSchoolRbac } = require('../../services/rbacSeed.service');
+const { uploadStudentPhotoDataUrl, deleteFromCloudinary } = require('../../utils/cloudinaryUpload');
 const bcrypt = require('bcrypt');
+
+const resolveStudentPhotoUrl = async (rawPhoto) => {
+  const val = String(rawPhoto || '').trim();
+  if (!val) return '';
+  if (/^data:image\//i.test(val)) {
+    if (val.length > 10 * 1024 * 1024) {
+      const err = new Error('Photo is too large after compression (max 7 MB).');
+      err.statusCode = 413;
+      throw err;
+    }
+    return uploadStudentPhotoDataUrl(val);
+  }
+  return val;
+};
 
 const assignPortalRbacRole = async (schoolId, userId, userName, userEmail, userType, roleKey) => {
   if (!schoolId || !userId) return;
@@ -502,22 +517,31 @@ module.exports = {
       const schoolId = req.user.schoolId || req.user.id;
       const photo = String(req.body?.photo || '').trim();
       if (!photo) return res.status(400).json({ success: false, message: 'Photo is required.' });
-      if (photo.length > 10 * 1024 * 1024) {
-        return res.status(413).json({ success: false, message: 'Photo is too large after compression (max 7 MB).' });
-      }
+      const existing = await StudentAdmission.findOne({ _id: req.params.id, school: schoolId })
+        .select('photo studentUser')
+        .lean();
+      if (!existing) return res.status(404).json({ success: false, message: 'Student not found.' });
+
+      const photoUrl = await resolveStudentPhotoUrl(photo);
       const student = await StudentAdmission.findOneAndUpdate(
         { _id: req.params.id, school: schoolId },
-        { $set: { photo } },
+        { $set: { photo: photoUrl } },
         { new: true }
       ).populate('class', 'class_text class_num').lean();
       if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
       if (student.studentUser) {
-        await Student.findByIdAndUpdate(student.studentUser, { $set: { student_image: photo } }).catch(() => {});
+        await Student.findByIdAndUpdate(student.studentUser, { $set: { student_image: photoUrl } }).catch(() => {});
+      }
+      if (existing.photo && existing.photo !== photoUrl && existing.photo.includes('cloudinary.com')) {
+        deleteFromCloudinary(existing.photo).catch(() => {});
       }
       return res.status(200).json({ success: true, message: 'Student photo updated.', data: student });
     } catch (error) {
       console.error('updateStudentPhoto error', error);
-      return res.status(500).json({ success: false, message: 'Failed to update student photo.' });
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.message || 'Failed to update student photo.',
+      });
     }
   },
 
@@ -685,12 +709,14 @@ module.exports = {
         hostelEnabled || hostelRoomType || studentType === 'Hosteller'
       );
 
+      const resolvedPhoto = photo ? await resolveStudentPhotoUrl(photo) : '';
+
       const payload = {
         ...restData,
         school: schoolId,
         firstName,
         lastName,
-        photo: photo || '',
+        photo: resolvedPhoto,
         aadharNumber: aadharNumber || '',
         whatsappNumber: String(whatsappNumber || '').trim(),
         smsNumber: String(smsNumber || resolvedMobile).trim(),
@@ -857,10 +883,18 @@ module.exports = {
         hostelEnabled || hostelRoomType || studentType === 'Hosteller'
       );
 
+      const existing = await StudentAdmission.findOne({ _id: req.params.id, school: schoolId })
+        .select('photo studentUser')
+        .lean();
+      if (!existing) return res.status(404).json({ success: false, message: 'Student admission not found.' });
+
+      const hasPhotoField = photo !== undefined;
+      const resolvedPhoto = hasPhotoField ? (photo ? await resolveStudentPhotoUrl(photo) : '') : undefined;
+
       const updateData = {
         ...restData,
         ...(firstName ? { firstName, lastName } : {}),
-        photo: photo || '',
+        ...(hasPhotoField ? { photo: resolvedPhoto } : {}),
         aadharNumber: aadharNumber || '',
         whatsappNumber: String(whatsappNumber || '').trim(),
         smsNumber: String(smsNumber || resolvedMobile).trim(),
@@ -897,6 +931,14 @@ module.exports = {
       ).populate('class', 'class_text class_num');
 
       if (!student) return res.status(404).json({ success: false, message: 'Student admission not found.' });
+      if (hasPhotoField) {
+        if (student.studentUser) {
+          await Student.findByIdAndUpdate(student.studentUser, { $set: { student_image: resolvedPhoto } }).catch(() => {});
+        }
+        if (existing.photo && existing.photo !== resolvedPhoto && existing.photo.includes('cloudinary.com')) {
+          deleteFromCloudinary(existing.photo).catch(() => {});
+        }
+      }
       await syncStudentAdmissionTransportHostelResources(schoolId, student).catch(() => {});
       await syncStudentUnpaidFeeCollections(schoolId, student._id, { studentDoc: student }).catch(() => {});
       return res.status(200).json({ success: true, message: 'Student admission updated successfully.', data: student });
@@ -911,6 +953,9 @@ module.exports = {
       const schoolId = req.user.schoolId || req.user.id;
       const deleted = await StudentAdmission.findOneAndDelete({ _id: req.params.id, school: schoolId });
       if (!deleted) return res.status(404).json({ success: false, message: 'Student admission not found.' });
+      if (deleted.photo && deleted.photo.includes('cloudinary.com')) {
+        deleteFromCloudinary(deleted.photo).catch(() => {});
+      }
       return res.status(200).json({ success: true, message: 'Student admission deleted successfully.' });
     } catch (error) {
       console.error('deleteStudent error', error);

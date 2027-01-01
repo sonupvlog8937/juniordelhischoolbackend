@@ -125,6 +125,7 @@ const schoolActivityStudentIdCardRoutes = require('./router/schoolActivity/stude
 const schoolActivityAchievementRoutes = require('./router/schoolActivity/achievement.router');
 const { getRouter } = require('./router/genericResource.router');
 const { authCheck } = require("./controller/auth.controller");
+const { cloudinaryBase64Middleware } = require("./middleware/cloudinaryBase64.middleware");
 
 const app = express();
 
@@ -134,6 +135,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cookieParser());
 const corsOptions = {exposedHeaders:"Authorization"}
 app.use(cors(corsOptions));
+app.use(cloudinaryBase64Middleware);
 
 // Serve uploaded images (saved in client/public/images)
 app.use("/images", express.static(path.join(__dirname, "../client/public/images")));
