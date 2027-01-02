@@ -8,6 +8,7 @@ const SchoolEvent = require("../model/event.model");
 const { ExamSchedule } = require("../model/exam/exam.models");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const Class = require("../model/class.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const Section = require("../model/section.model");
 const RbacRole = require("../model/rbac/Role.model");
 const School = require("../model/role/school.model");
@@ -1115,11 +1116,12 @@ module.exports = {
           populate: { path: "section", select: "_id name" },
         })
         .populate("studentUser", "email guardian_phone")
-        .sort({ firstName: 1, lastName: 1, rollNumber: 1, admissionNo: 1 })
         .lean();
-      const data = students
-        .map(normalizeSmsStudentUsernameRecord)
-        .filter((student) => !usernameMatcher || toMatcher(values.username).test(student.username));
+      const data = sortByRollAsc(
+        students
+          .map(normalizeSmsStudentUsernameRecord)
+          .filter((student) => !usernameMatcher || toMatcher(values.username).test(student.username))
+      );
       return res.json({ success: true, data });
     } catch (error) {
       return res.status(500).json({ success: false, message: "Unable to search student usernames", error: error.message });
@@ -2747,12 +2749,10 @@ module.exports = {
       const students = await StudentAdmission.find(filter)
         .select("_id username firstName lastName admissionNo rollNumber studentUser")
         .populate("studentUser", "username email")
-        .sort({ firstName: 1, lastName: 1 })
-        .limit(query ? 50 : 25)
         .lean();
       return res.json({
         success: true,
-        data: students.map((student) => ({
+        data: sortByRollAsc(students).slice(0, query ? 50 : 25).map((student) => ({
           _id: String(student._id),
           username: student.username || student.studentUser?.username || student.studentUser?.email || student.admissionNo || "",
           name: [student.firstName, student.lastName].filter(Boolean).join(" "),
@@ -3023,7 +3023,7 @@ module.exports = {
         .sort({ firstName: 1, lastName: 1 })
         .lean();
 
-      const data = students.map((student) => ({
+      const data = sortByRollAsc(students.map((student) => ({
         _id: student._id,
         username: student.username || student.studentUser?.email || "",
         name: [student.firstName, student.lastName].filter(Boolean).join(" "),
@@ -3039,7 +3039,7 @@ module.exports = {
           student.alternateMobileNumber ||
           student.studentUser?.guardian_phone
         ),
-      }));
+      })));
       return res.json({ success: true, data });
     } catch (error) {
       return res.status(500).json({ success: false, message: "Unable to load student birthdays", error: error.message });
@@ -3827,13 +3827,11 @@ module.exports = {
           select: "class_text section",
         })
         .populate("parentUser", "name email phone status")
-        .sort({ firstName: 1, lastName: 1 })
-        .limit(50)
         .lean();
 
       return res.json({
         success: true,
-        data: students.map((student) => ({
+        data: sortByRollAsc(students).slice(0, 50).map((student) => ({
           _id: student._id,
           name: `${student.firstName || ""} ${student.lastName || ""}`.trim() || student.username || student.admissionNo || "",
           hasEmail: Boolean(studentAdmissionRecipient(student).email),

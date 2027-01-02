@@ -5,6 +5,7 @@ const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const StudentFeeReceipt = require("../model/studentFee/studentFeeReceipt.model");
 const LegacyFeePayment = require("../model/feeCollections/feePayment.model");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
@@ -375,7 +376,7 @@ module.exports = {
         success: true,
         data: {
           feeHeadColumns: Array.from(feeHeadSet),
-          records: rows,
+          records: sortByRollAsc(rows),
         },
       });
     } catch (error) {

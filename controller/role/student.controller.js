@@ -8,6 +8,7 @@ const jwtSecret = process.env.JWTSECRET;
 
 const Student = require("../../model/role/student.model");
 const Attendance = require('../../model/attendance.model');
+const mongoose = require("mongoose");
 const { buildStudentsSortedByRollPipeline } = require("../../utils/studentRollSort");
 
 module.exports = {
@@ -19,20 +20,27 @@ module.exports = {
             const filterQuery = {};
             const schoolId = req.user.schoolId;
             console.log(schoolId,"schoolId")
-            filterQuery['school'] = schoolId;
-            if(req.query.hasOwnProperty('search')){
-                filterQuery['name'] = {$regex: req.query.search, $options:'i'}
+            filterQuery['school'] = mongoose.Types.ObjectId.isValid(schoolId)
+                ? new mongoose.Types.ObjectId(schoolId)
+                : schoolId;
+            if (req.query.hasOwnProperty('search') && String(req.query.search || '').trim()) {
+                const rx = { $regex: String(req.query.search).trim(), $options: 'i' };
+                filterQuery['$or'] = [{ name: rx }, { roll_number: rx }];
             }
             
-            if(req.query.hasOwnProperty('student_class')){
-                filterQuery['student_class'] = req.query.student_class
+            if (req.query.hasOwnProperty('student_class') && req.query.student_class) {
+                const cls = req.query.student_class;
+                filterQuery['student_class'] = mongoose.Types.ObjectId.isValid(cls)
+                    ? new mongoose.Types.ObjectId(cls)
+                    : cls;
             }
     
             const hasPagination = req.query.page || req.query.limit;
             const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
             const limit = Math.max(parseInt(req.query.limit, 10) || 10, 1);
             const skip = (page - 1) * limit;
-            const sortByRoll = String(req.query.sortBy || "").toLowerCase() === "roll";
+            const sortByParam = String(req.query.sortBy || "").toLowerCase().trim();
+            const sortByRoll = !sortByParam || ["roll", "roll_number", "rollnumber"].includes(sortByParam);
 
             const [filteredStudents, total] = await Promise.all([
                 sortByRoll

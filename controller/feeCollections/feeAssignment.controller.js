@@ -5,6 +5,7 @@ const StudentAdmission = require('../../model/studentInformation/studentAdmissio
 const Class = require('../../model/class.model');
 const mongoose = require('mongoose');
 const { getAcademicSession } = require('../../utils/academicSession');
+const { sortByRollAsc } = require('../../utils/studentRollSort');
 
 // Get Fee Assignment Dashboard Data
 exports.getFeeAssignmentDashboard = async (req, res) => {
@@ -325,16 +326,12 @@ exports.getStudentsWithFeeStatus = async (req, res) => {
 
     const skip = (page - 1) * limit;
 
-    // Get students
+    // Get all matching students and sort by roll number ascending before paginating
     const students = await StudentAdmission.find(studentQuery)
       .populate('class', 'class_text name')
       .populate('studentUser', 'username')
       .select('admissionNo rollNumber firstName lastName class section fatherName mobileNumber username studentUser')
-      .skip(skip)
-      .limit(parseInt(limit))
       .lean();
-
-    const totalCount = await StudentAdmission.countDocuments(studentQuery);
 
     // Get fee assignments for these students
     const studentIds = students.map(s => s._id);
@@ -385,14 +382,19 @@ exports.getStudentsWithFeeStatus = async (req, res) => {
       }
     }
 
+    studentsWithFeeData = sortByRollAsc(studentsWithFeeData);
+    const totalCount = studentsWithFeeData.length;
+    const limitNum = parseInt(limit, 10) || 20;
+    const paginatedData = studentsWithFeeData.slice(skip, skip + limitNum);
+
     res.status(200).json({
       success: true,
-      data: studentsWithFeeData,
+      data: paginatedData,
       pagination: {
-        currentPage: parseInt(page),
-        totalPages: Math.ceil(totalCount / limit),
+        currentPage: parseInt(page, 10) || 1,
+        totalPages: Math.ceil(totalCount / limitNum) || 1,
         totalRecords: totalCount,
-        recordsPerPage: parseInt(limit)
+        recordsPerPage: limitNum
       }
     });
 

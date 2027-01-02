@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
 const FeeTerm = require("../model/studentFee/feeTerm.model");
@@ -146,7 +147,7 @@ module.exports = {
       rows.sort((a, b) => b.balance - a.balance);
 
       const topLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 20));
-      const limitedRows = rows.slice(0, topLimit);
+      const limitedRows = sortByRollAsc(rows.slice(0, topLimit));
 
       return res.json({
         success: true,

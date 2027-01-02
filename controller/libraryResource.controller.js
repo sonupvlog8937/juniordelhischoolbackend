@@ -1,6 +1,7 @@
 const LibraryResource = require("../model/libraryResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const HumanResource = require("../model/humanResource.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set(["book-list", "issue-logs"]);
 
@@ -322,18 +323,19 @@ module.exports = {
       const school = schoolId(req);
       const [books, students, staff] = await Promise.all([
         LibraryResource.find({ school, resource: "book-list", status: "Active" }).sort({ createdAt: -1 }).lean(),
-        StudentAdmission.find({ school }).select("username firstName lastName").sort({ firstName: 1 }).lean(),
+        StudentAdmission.find({ school }).select("username firstName lastName rollNumber admissionNo").lean(),
         HumanResource.find({ school, resource: { $in: ["add-staff", "manage-staff"] }, status: "Active" })
           .select("data")
           .lean(),
       ]);
 
-      const studentMembers = students.map((st) => {
+      const studentMembers = sortByRollAsc(students).map((st) => {
         const username = String(st.username || "").trim();
         const name = `${st.firstName || ""} ${st.lastName || ""}`.trim();
         return {
           _id: String(st._id),
           type: "Student",
+          rollNumber: st.rollNumber || "",
           label: username ? `${username}- ${name}` : name,
         };
       });

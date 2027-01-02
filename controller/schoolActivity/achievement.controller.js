@@ -2,6 +2,7 @@ const ActivityAchievement = require("../../model/schoolActivity/achievement.mode
 const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
 const { uploadToCloudinary } = require("../../utils/cloudinaryUpload");
 const { toId, parsePagination, paginationMeta, parseMultipart, isMultipart, firstFilePath } = require("../../utils/schoolActivityHelpers");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 const ALLOWED = [
   "studentName", "className", "section", "rollNo", "eventName", "activityType",
@@ -54,14 +55,14 @@ module.exports = {
       ]);
 
       const allTime = await ActivityAchievement.countDocuments({ school: schoolId });
-      const students = studentDocs.map((s) => ({
+      const students = sortByRollAsc(studentDocs.map((s) => ({
         _id: String(s._id),
         name: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(" ") || s.admissionNo || "Student",
         admissionNo: s.admissionNo || "",
         rollNo: s.rollNumber || "",
         className: s.class?.class_text || "",
         section: s.section || "",
-      }));
+      })));
       const activityTypes = ["Sports", "Academics", "Cultural", "Science", "Other"];
       const levels = ["School", "District", "State", "National", "International"];
       const positions = ["1st", "2nd", "3rd", "Participant"];

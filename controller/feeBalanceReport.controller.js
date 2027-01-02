@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
 const FeeType = require("../model/feeCollections/feeType.model");
@@ -238,7 +239,7 @@ module.exports = {
         });
       }
 
-      rows.sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
+      const sortedRows = sortByRollAsc(rows);
 
       return res.json({
         success: true,
@@ -250,7 +251,7 @@ module.exports = {
             totalBalance: sumTotalBalance,
           },
           feeHeadColumns,
-          records: rows,
+          records: sortedRows,
         },
       });
     } catch (error) {

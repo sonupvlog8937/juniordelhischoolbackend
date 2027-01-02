@@ -6,6 +6,7 @@ const StudentRegistration = require("../model/schoolActivity/studentRegistration
 const InventoryResource = require("../model/inventoryResource.model");
 const Section = require("../model/section.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set([
   "payment-requests",
@@ -49,6 +50,7 @@ module.exports = {
           { firstName: regex },
           { lastName: regex },
           { admissionNo: regex },
+          { rollNumber: regex },
           {
             $expr: {
               $regexMatch: {
@@ -66,16 +68,15 @@ module.exports = {
           },
         ],
       })
-        .select("username firstName lastName admissionNo email mobileNumber smsNumber whatsappNumber section class")
+        .select("username firstName lastName admissionNo rollNumber email mobileNumber smsNumber whatsappNumber section class")
         .populate("class", "className class_text name")
-        .sort({ firstName: 1, lastName: 1 })
-        .limit(25)
         .lean();
 
-      const data = students.map((s) => ({
+      const data = sortByRollAsc(students).slice(0, 25).map((s) => ({
         _id: s._id,
         username: s.username || s.admissionNo || "",
         name: formatStudentName(s),
+        rollNumber: s.rollNumber || "",
         email: s.email || "",
         phone: s.mobileNumber || s.smsNumber || s.whatsappNumber || "",
         className: s.class?.className || s.class?.class_text || s.class?.name || "",

@@ -5,6 +5,7 @@ const Class = require("../model/class.model");
 const Section = require("../model/section.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const { getAcademicSession } = require("../utils/academicSession");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set([
   "item-category",
@@ -768,11 +769,9 @@ module.exports = {
       const students = await StudentAdmission.find(filter)
         .select("username firstName lastName admissionNo rollNumber fatherName mobileNumber smsNumber section class")
         .populate("class", "class_text className name")
-        .sort({ firstName: 1 })
-        .limit(30)
         .lean();
 
-      const data = students.map((s) => ({
+      const data = sortByRollAsc(students).slice(0, 30).map((s) => ({
         _id: String(s._id),
         username: s.username || s.admissionNo || "",
         name: [s.firstName, s.lastName].filter(Boolean).join(" ").trim(),

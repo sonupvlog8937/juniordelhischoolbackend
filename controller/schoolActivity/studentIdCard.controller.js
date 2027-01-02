@@ -7,6 +7,7 @@ const Section = require("../../model/section.model");
 const School = require("../../model/role/school.model");
 const { getAcademicSession } = require("../../utils/academicSession");
 const { toId } = require("../../utils/schoolActivityHelpers");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 const DEFAULT_SETTINGS = {
   fields: {
@@ -150,7 +151,6 @@ module.exports = {
         StudentAdmission.find({ school: schoolId, status: { $ne: "Inactive" } })
           .populate("class", "class_text")
           .populate("studentUser", "username email")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         School.findById(schoolId).select("school_name name school_image address phone affiliationNo regNo principalSignature").lean(),
         Class.find({ school: schoolId }).sort({ class_num: 1, class_text: 1 }).lean(),
@@ -225,6 +225,8 @@ module.exports = {
 
       const genders = [...new Set(["Male", "Female", ...allStudents.map((s) => s.gender).filter(Boolean)])];
       const studentTypes = ["General", "Staff's Kid", "RTE"];
+
+      filtered = sortByRollAsc(filtered);
 
       return res.json({
         success: true,

@@ -7,6 +7,7 @@ const StudentAdmission = require("../model/studentInformation/studentAdmission.m
 const StudentInfoActivity = require("../model/studentInfoActivity.model");
 const School = require("../model/role/school.model");
 const Communication = require("../model/communication.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const getSchoolId = (req) => req.user?.schoolId || req.user?.school;
 const idOf = (value) => String(value?._id || value || "");
@@ -163,7 +164,7 @@ module.exports = {
         ? await StudentAdmission.find({
           school,
           studentUser: { $in: childIds },
-        }).select("_id studentUser admissionNo class").populate("class", "class_text class_num").lean()
+        }).select("_id studentUser admissionNo rollNumber class").populate("class", "class_text class_num").lean()
         : [];
       const admissionIds = admissions.map((admission) => admission._id);
       const admissionNumbers = admissions.map((admission) => admission.admissionNo).filter(Boolean);
@@ -199,7 +200,7 @@ module.exports = {
       return res.json({
         success: true,
         data: {
-          children: children.map((child) => {
+          children: sortByRollAsc(children.map((child) => {
             const admission = admissionsByStudent.get(idOf(child._id));
             const childAttendance = attendanceRecords.filter((record) =>
               idOf(record.student) === idOf(child._id)
@@ -218,10 +219,12 @@ module.exports = {
               ...child,
               student_class: admission?.class || child.student_class,
               admissionNo: admission?.admissionNo || "",
+              roll_number: admission?.rollNumber || child.roll_number || "",
+              rollNumber: admission?.rollNumber || child.roll_number || "",
               attendance: summarizeAttendance(childAttendance),
               performance: summarizePerformance(childMarks, childManualRecords),
             };
-          }),
+          })),
           school: schoolInfo || null,
           notices: mergedNotices,
         },

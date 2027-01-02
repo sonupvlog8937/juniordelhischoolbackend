@@ -11,6 +11,7 @@ const StudentAdmission = require("../model/studentInformation/studentAdmission.m
 const Attendance = require("../model/attendance.model");
 const School = require("../model/role/school.model");
 const { getAcademicSession } = require("../utils/academicSession");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school;
 
@@ -211,14 +212,15 @@ module.exports = {
       else studentFilter.className = className;
       if (section) studentFilter.section = section;
 
-      const students = await StudentAdmission.find(studentFilter)
-        .select("firstName lastName admissionNo rollNumber class section photo aadharNumber mobileNumber alternateMobileNumber email fatherName motherName guardianName dateOfBirth admissionDate gender category religion caste bloodGroup height weight house address city state pincode transportEnabled pickupPoint transportFeesMonth hostelEnabled roomNumber feesDetails studentUser parentUser status isDisabled disableReason")
-        .populate("class", "class_text class_num")
-        .populate("studentUser", "email name student_image")
-        .populate("parentUser", "email name")
-        .sort({ rollNumber: 1, admissionNo: 1, firstName: 1 })
-        .limit(2000)
-        .lean();
+      const students = sortByRollAsc(
+        await StudentAdmission.find(studentFilter)
+          .select("firstName lastName admissionNo rollNumber class section photo aadharNumber mobileNumber alternateMobileNumber email fatherName motherName guardianName dateOfBirth admissionDate gender category religion caste bloodGroup height weight house address city state pincode transportEnabled pickupPoint transportFeesMonth hostelEnabled roomNumber feesDetails studentUser parentUser status isDisabled disableReason")
+          .populate("class", "class_text class_num")
+          .populate("studentUser", "email name student_image")
+          .populate("parentUser", "email name")
+          .limit(2000)
+          .lean()
+      );
       if (!students.length) {
         const emptyScope = scopeOf(req.query);
         emptyScope.scopeClass = await resolveScopeClass(school, emptyScope.scopeClass || className);

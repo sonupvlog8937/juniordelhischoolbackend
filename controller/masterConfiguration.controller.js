@@ -9,6 +9,7 @@ const formidable = require("formidable");
 const { uploadToCloudinary } = require("../utils/cloudinaryUpload");
 const nodemailer = require("nodemailer");
 const { SYSTEM_SMS_TEMPLATES, mergeSmsTemplateRecords } = require("../config/systemSmsTemplates");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const MODULES = [
   "session", "school-info", "rooms-assign", "app-version", "house-name", "hobby-group", "religion", "caste", "disabilities", "designation", "department", "library-setting", "general-settings", "online-payment", "payment-method", "sms-settings", "sms-template", "mail-settings", "biometric-device", "school-shifts", "working-days-template", "school-config", "boards", "enquiry-statuses", "enquiry-sources", "school-group", "user-status", "certificate-settings", "id-card-settings", "class-subject", "student-subject",
@@ -1779,7 +1780,7 @@ const getAllSettings = async (req, res) => {
       subjects: unique(subjectDocs.map((s) => s.subject_name || s.subjectName || s.name)),
       teachers: unique(staffDocs.map((st) => st.data?.name || st.data?.username)),
       students: unique(
-        studentDocs.map((st) => {
+        sortByRollAsc(studentDocs).map((st) => {
           const full = `${st.firstName || ""} ${st.lastName || ""}`.trim();
           return st.admissionNo ? `${full} (${st.admissionNo})` : full;
         })

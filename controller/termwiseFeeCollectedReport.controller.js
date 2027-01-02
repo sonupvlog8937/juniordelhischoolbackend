@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const StudentFeeReceipt = require("../model/studentFee/studentFeeReceipt.model");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
@@ -249,13 +250,13 @@ module.exports = {
         });
       }
 
-      rows.sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
+      const sortedRows = sortByRollAsc(rows);
 
       return res.json({
         success: true,
         data: {
           termColumns,
-          records: rows,
+          records: sortedRows,
         },
       });
     } catch (error) {

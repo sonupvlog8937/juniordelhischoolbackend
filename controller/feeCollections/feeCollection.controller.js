@@ -8,6 +8,7 @@ const FeePayment = require("../../model/feeCollections/feePayment.model");
 const FeeDiscount = require("../../model/feeCollections/feeDiscount.model");
 const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
 const Class = require("../../model/class.model");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 module.exports = {
   
@@ -47,16 +48,13 @@ module.exports = {
         filter.section = section;
       }
 
-      const [students, total] = await Promise.all([
-        StudentAdmission.find(filter)
-          .populate('class', 'class_text class_num')
-          .select('firstName lastName admissionNo rollNumber class section fatherName mobileNumber dateOfBirth photo category')
-          .sort({ firstName: 1 })
-          .skip(skip)
-          .limit(limit)
-          .lean(),
-        StudentAdmission.countDocuments(filter)
-      ]);
+      const allStudents = await StudentAdmission.find(filter)
+        .populate('class', 'class_text class_num')
+        .select('firstName lastName admissionNo rollNumber class section fatherName mobileNumber dateOfBirth photo category')
+        .lean();
+      const sortedStudents = sortByRollAsc(allStudents);
+      const total = sortedStudents.length;
+      const students = sortedStudents.slice(skip, skip + limit);
 
       console.log('Students Found:', students.length, 'Total:', total);
 
@@ -423,6 +421,7 @@ module.exports = {
           { firstName: rx },
           { lastName: rx },
           { admissionNo: rx },
+          { rollNumber: rx },
         ];
       }
 
@@ -437,7 +436,7 @@ module.exports = {
       // Get students
       const students = await StudentAdmission.find(studentFilter)
         .populate('class', 'class_text class_num')
-        .select('firstName lastName admissionNo class section')
+        .select('firstName lastName admissionNo rollNumber class section')
         .lean();
 
       if (students.length === 0) {
@@ -470,7 +469,7 @@ module.exports = {
         })
         .populate({
           path: 'student',
-          select: 'firstName lastName admissionNo class section',
+          select: 'firstName lastName admissionNo rollNumber class section',
           populate: {
             path: 'class',
             select: 'class_text class_num'
@@ -541,6 +540,8 @@ module.exports = {
       if (feesGroup) {
         demandBills = demandBills.filter(bill => bill.feesGroup === feesGroup);
       }
+
+      demandBills = sortByRollAsc(demandBills);
 
       // Pagination
       const total = demandBills.length;
@@ -1005,8 +1006,8 @@ module.exports = {
         dueFees = dueFees.filter(fee => fee.feesGroup === feesGroup);
       }
 
-      // Sort by balance (highest first)
-      dueFees.sort((a, b) => b.totalBalance - a.totalBalance);
+      // Sort by roll number ascending (lowest roll at top)
+      dueFees = sortByRollAsc(dueFees);
 
       // Pagination
       const total = dueFees.length;

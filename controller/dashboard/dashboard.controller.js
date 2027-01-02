@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 // Import Models
 const Dashboard = require("../../model/dashboard/dashboard.model");
 const StudentAdmission = require("../../model/studentInformation/studentAdmission.model");
+const { compareByRollAsc, sortByRollAsc } = require("../../utils/studentRollSort");
 const Teacher = require("../../model/role/teacher.model");
 const Attendance = require("../../model/attendance.model");
 const FeePayment = require("../../model/feeCollections/feePayment.model");
@@ -226,6 +227,7 @@ const buildUpcomingBirthdays = (students = [], todayDateKey = getTodayDateString
     items.push({
       studentId: String(student._id),
       name,
+      rollNumber: String(student.rollNumber || "").trim(),
       class: className,
       section,
       photo: String(student.photo || "").trim(),
@@ -235,7 +237,7 @@ const buildUpcomingBirthdays = (students = [], todayDateKey = getTodayDateString
     });
   });
 
-  items.sort((a, b) => a.daysAway - b.daysAway || a.name.localeCompare(b.name));
+  items.sort((a, b) => a.daysAway - b.daysAway || compareByRollAsc(a, b));
   return items.slice(0, limit).map(({ daysAway, ...rest }) => rest);
 };
 
@@ -614,12 +616,12 @@ module.exports = {
         },
       })
         .populate("class", "name")
-        .select("firstName lastName photo class")
-        .limit(10);
+        .select("firstName lastName rollNumber photo class")
+        .lean();
 
       res.status(200).json({
         success: true,
-        data: birthdays,
+        data: sortByRollAsc(birthdays).slice(0, 10),
       });
     } catch (error) {
       console.error("Error in getTodayBirthdays:", error);
@@ -1139,7 +1141,7 @@ module.exports = {
                 isDisabled: { $ne: true },
                 class: { $in: assignedClassIds },
               })
-                .select("_id firstName lastName class section dateOfBirth photo")
+                .select("_id firstName lastName rollNumber class section dateOfBirth photo")
                 .populate("class", "class_text")
                 .lean()
                 .catch(() => [])
@@ -1161,7 +1163,7 @@ module.exports = {
                 isDisabled: { $ne: true },
                 dateOfBirth: { $ne: null },
               })
-                .select("_id firstName lastName class section dateOfBirth photo")
+                .select("_id firstName lastName rollNumber class section dateOfBirth photo")
                 .populate("class", "class_text")
                 .limit(200)
                 .lean()
@@ -2956,7 +2958,7 @@ async function computeDashboardStats(schoolId) {
       dateOfBirth: { $ne: null },
     })
       .populate("class", "class_text")
-      .select("firstName lastName dateOfBirth class section photo")
+      .select("firstName lastName rollNumber dateOfBirth class section photo")
       .lean(),
 
     // Total fee data (FeeCollection)

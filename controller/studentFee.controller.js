@@ -16,6 +16,7 @@ const School = require("../model/role/school.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const { getAcademicSession } = require("../utils/academicSession");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeePayment = require("../model/feeCollections/feePayment.model");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const {
@@ -287,8 +288,6 @@ module.exports = {
         Class.find({ school }).sort({ class_num: 1, class_text: 1 }).select("_id class_text class_num").lean(),
         Section.find({ school, active: { $ne: false } }).sort({ position: 1, name: 1 }).select("_id name").lean(),
         StudentAdmission.find({ school })
-          .sort({ firstName: 1 })
-          .limit(1000)
           .select("firstName lastName admissionNo rollNumber class section")
           .populate("class", "class_text class_num")
           .lean(),
@@ -420,10 +419,11 @@ module.exports = {
             classNum: c.class_num,
           })),
           sections: mergedSections,
-          students: students.map((s) => ({
+          students: sortByRollAsc(students).slice(0, 1000).map((s) => ({
             value: String(s._id),
             label: `${s.firstName} ${s.lastName || ""}`.trim(),
             admissionNo: s.admissionNo,
+            rollNumber: s.rollNumber || "",
             className: s.class?.class_text || "",
             section: s.section || "",
           })),

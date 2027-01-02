@@ -8,6 +8,7 @@ const UserActivity = require("../../model/userActivity.model");
 const Teacher = require("../../model/role/teacher.model");
 const Student = require("../../model/role/student.model");
 const Parent = require("../../model/role/parent.model");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 const Accountant = require("../../model/role/accountant.model");
 const Librarian = require("../../model/role/librarian.model");
 const Receptionist = require("../../model/role/receptionist.model");
@@ -561,7 +562,7 @@ const getCommonDashboard = async (req, res) => {
       AdmissionEnquiry.countDocuments({ school, status: { $in: ["New", "Follow-up", "In Progress", "Interested"] } }),
       Complaint.countDocuments({ school, status: { $in: ["Open", "In Progress"] } }),
       StudentAdmission.find({ school, status: "Active", $expr: { $and: [{ $eq: [{ $dayOfMonth: "$dateOfBirth" }, today.getDate()] }, { $eq: [{ $month: "$dateOfBirth" }, today.getMonth() + 1] }] } })
-        .select("firstName lastName name dateOfBirth class").limit(10).lean(),
+        .select("firstName lastName name rollNumber dateOfBirth class").lean(),
       Event.find({ school, date: { $gte: today }, status: { $nin: ["cancelled", "Cancelled"] } })
         .select("title date time location").sort({ date: 1 }).limit(10).lean(),
       Communication.find({
@@ -603,7 +604,7 @@ const getCommonDashboard = async (req, res) => {
           staffPresent, staffAbsent, staffLeave,
           feeCollections: feeTodayCount, feeCollected: feeTodayTotal[0]?.total || 0,
           visitorsInside, visitorsToday,
-          birthdays, eventsToday, noticesToday,
+          birthdays: sortByRollAsc(birthdays).slice(0, 10), eventsToday, noticesToday,
         },
         pending: {
           leaves: pendingLeaves,

@@ -5,6 +5,7 @@ const MasterConfiguration = require("../model/masterConfiguration.model");
 const ActivityComplaintBook = require("../model/schoolActivity/complaintBook.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const StudentFeeReceipt = require("../model/studentFee/studentFeeReceipt.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const LegacyFeePayment = require("../model/feeCollections/feePayment.model");
 const {
   pickCurrentSessionFromConfigs,
@@ -143,10 +144,9 @@ async function generateStudentListCsv(job) {
 
   const docs = await StudentAdmission.find(query)
     .populate("class", "class_text")
-    .sort({ createdAt: -1 })
     .lean();
 
-  const filtered = docs.filter((s) => matchesStudentStatus(s.studentStatus, job.studentStatus));
+  const filtered = sortByRollAsc(docs.filter((s) => matchesStudentStatus(s.studentStatus, job.studentStatus)));
 
   const headers = [
     "Admission No",
@@ -209,7 +209,7 @@ async function fetchCombinedFeeRows(job) {
     LegacyFeePayment.find(legacyQuery)
       .populate({
         path: "student",
-        select: "firstName lastName admissionNo section studentStatus class admissionSession",
+        select: "firstName lastName admissionNo rollNumber section studentStatus class admissionSession",
         populate: { path: "class", select: "class_text" },
       })
       .sort({ paymentDate: -1, createdAt: -1 })
@@ -225,7 +225,7 @@ async function fetchCombinedFeeRows(job) {
   ];
   const admDocs = studentIds.length
     ? await StudentAdmission.find({ _id: { $in: studentIds }, school: job.school })
-        .select("_id studentStatus admissionNo")
+        .select("_id studentStatus admissionNo rollNumber")
         .lean()
     : [];
   const admMap = new Map(admDocs.map((a) => [String(a._id), a]));
@@ -244,6 +244,7 @@ async function fetchCombinedFeeRows(job) {
       receiptNo: rNo,
       datePaid: r.datePaid || r.createdAt,
       admissionNo: r.admissionNo || adm?.admissionNo || "",
+      rollNo: r.rollNumber || r.rollNo || adm?.rollNumber || "",
       studentName: r.studentName || "",
       className: r.className || "",
       section: r.section || "",
@@ -275,6 +276,7 @@ async function fetchCombinedFeeRows(job) {
       receiptNo: rNo,
       datePaid: lp.paymentDate || lp.createdAt,
       admissionNo: st.admissionNo || "",
+      rollNo: st.rollNumber || "",
       studentName: [st.firstName, st.lastName].filter(Boolean).join(" "),
       className: st.class?.class_text || "",
       section: st.section || "",
@@ -292,7 +294,7 @@ async function fetchCombinedFeeRows(job) {
     });
   }
 
-  return combined;
+  return sortByRollAsc(combined);
 }
 
 async function generateFeeCollectedCsv(job) {
@@ -301,6 +303,7 @@ async function generateFeeCollectedCsv(job) {
     "Receipt No",
     "Payment Date",
     "Admission No",
+    "Roll No",
     "Student Name",
     "Class",
     "Section",
@@ -318,6 +321,7 @@ async function generateFeeCollectedCsv(job) {
     item.receiptNo,
     formatDate(item.datePaid),
     item.admissionNo,
+    item.rollNo || "",
     item.studentName,
     item.className,
     item.section,
@@ -340,6 +344,7 @@ async function generateFeeReceiptWiseCsv(job) {
     "Receipt No",
     "Date & Time",
     "Admission No",
+    "Roll No",
     "Student Name",
     "Class",
     "Section",
@@ -364,6 +369,7 @@ async function generateFeeReceiptWiseCsv(job) {
       item.receiptNo,
       formatDateTime(item.datePaid),
       item.admissionNo,
+      item.rollNo || "",
       item.studentName,
       item.className,
       item.section,

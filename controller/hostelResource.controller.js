@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const HostelResource = require("../model/hostelResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const Student = require("../model/role/student.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const {
   stripParenSuffix,
   escapeRegex: sharedEscapeRegex,
@@ -518,7 +519,7 @@ module.exports = {
       if (admissionNo) query.admissionNo = { $regex: escapeRegex(String(admissionNo).trim()), $options: "i" };
 
       const [admissions, legacyStudents, assignments] = await Promise.all([
-        StudentAdmission.find(query).populate("class", "class_text").sort({ rollNumber: 1, firstName: 1 }).lean(),
+        StudentAdmission.find(query).populate("class", "class_text").lean(),
         Student.find({ school, ...(classId ? { student_class: classId } : {}) })
           .populate("student_class", "class_text")
           .lean(),
@@ -577,7 +578,7 @@ module.exports = {
         );
       }
 
-      return res.json({ success: true, data: rows });
+      return res.json({ success: true, data: sortByRollAsc(rows) });
     } catch (error) {
       return res.status(500).json({ success: false, message: "Unable to search students", error: error.message });
     }

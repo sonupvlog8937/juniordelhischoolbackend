@@ -9,6 +9,7 @@ const Accountant = require("../../model/role/accountant.model");
 const Librarian  = require("../../model/role/librarian.model");
 const Receptionist = require("../../model/role/receptionist.model");
 const ViceAdmin  = require("../../model/role/viceAdmin.model");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 const jwtSecret = process.env.JWTSECRET;
 
@@ -139,8 +140,8 @@ module.exports = {
   getSchoolStudents: async (req, res) => {
     try {
       const { schoolId } = req.params;
-      const students = await Student.find({ school: schoolId }).select("-password").populate("student_class", "class_text").sort({ createdAt: -1 });
-      return res.json({ success: true, data: students, total: students.length });
+      const students = await Student.find({ school: schoolId }).select("-password").populate("student_class", "class_text").lean();
+      return res.json({ success: true, data: sortByRollAsc(students), total: students.length });
     } catch (error) {
       return res.status(500).json({ success: false, message: "Error fetching students" });
     }

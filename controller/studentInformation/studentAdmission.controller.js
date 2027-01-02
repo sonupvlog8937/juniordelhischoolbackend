@@ -19,6 +19,7 @@ const RbacRole = require('../../model/rbac/Role.model');
 const RbacUserRoleAssignment = require('../../model/rbac/UserRoleAssignment.model');
 const { seedSchoolRbac } = require('../../services/rbacSeed.service');
 const { uploadStudentPhotoDataUrl, deleteFromCloudinary } = require('../../utils/cloudinaryUpload');
+const { compareByRollAsc, sortByRollAsc } = require('../../utils/studentRollSort');
 const bcrypt = require('bcrypt');
 
 const resolveStudentPhotoUrl = async (rawPhoto) => {
@@ -468,8 +469,10 @@ module.exports = {
         studentType: 'studentType',
         createdAt: 'createdAt',
       };
-      const sortField = ALLOWED_SORT[req.query.sortBy] || 'createdAt';
-      const sortDir = req.query.sortOrder === 'asc' ? 1 : -1;
+      const sortField = ALLOWED_SORT[req.query.sortBy] || 'rollNumber';
+      const sortDir = req.query.sortOrder
+        ? (req.query.sortOrder === 'desc' ? -1 : 1)
+        : (sortField === 'createdAt' ? -1 : 1);
       const sortObj = { [sortField]: sortDir, _id: -1 };
 
       let data;
@@ -480,7 +483,11 @@ module.exports = {
           .populate('class', 'class_text class_num')
           .populate('studentUser', 'email')
           .lean();
-        allDocs.sort((a, b) => compareNumericField(a, b, sortField, sortDir));
+        if (sortField === 'rollNumber') {
+          allDocs.sort((a, b) => compareByRollAsc(a, b, { dir: sortDir }));
+        } else {
+          allDocs.sort((a, b) => compareNumericField(a, b, sortField, sortDir));
+        }
         total = allDocs.length;
         data = allDocs.slice(skip, skip + limit);
       } else {
@@ -1455,6 +1462,7 @@ module.exports = {
           { firstName: rx },
           { lastName: rx },
           { admissionNo: rx },
+          { rollNumber: rx },
           { mobileNumber: rx },
         ];
       }
@@ -1464,15 +1472,12 @@ module.exports = {
         if (classId) filter.class = classId;
       }
 
-      const [data, total] = await Promise.all([
-        StudentAdmission.find(filter)
-          .populate('class', 'class_text class_num')
-          .sort({ disabledAt: -1 })
-          .skip(skip)
-          .limit(limit)
-          .lean(),
-        StudentAdmission.countDocuments(filter),
-      ]);
+      const allDisabled = await StudentAdmission.find(filter)
+        .populate('class', 'class_text class_num')
+        .lean();
+      const sortedDisabled = sortByRollAsc(allDisabled);
+      const total = sortedDisabled.length;
+      const data = sortedDisabled.slice(skip, skip + limit);
 
       return res.status(200).json({
         success: true,

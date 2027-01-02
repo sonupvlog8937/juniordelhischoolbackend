@@ -3,6 +3,7 @@ const Leave = require("../model/leave.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
 
@@ -74,7 +75,7 @@ async function computeStudentLeaveData(school, filters = {}) {
         $or: [{ studentUser: { $in: applicantIds } }, { _id: { $in: applicantIds } }],
       })
         .populate("class", "class_text")
-        .select("_id studentUser username admissionNo firstName lastName class section")
+        .select("_id studentUser username admissionNo rollNumber firstName lastName class section")
         .lean()
     : [];
 
@@ -122,6 +123,7 @@ async function computeStudentLeaveData(school, filters = {}) {
       studentId: appId,
       studentName,
       username,
+      rollNo: adm?.rollNumber || l.applicant?.roll_number || "",
       className,
       section: secName,
       leaveType: l.leave_type || "",
@@ -177,16 +179,18 @@ async function computeStudentLeaveData(school, filters = {}) {
     typeEntry.days += item.days;
   }
 
+  const sortedEnriched = sortByRollAsc(enriched);
+
   return {
     summary: {
-      totalLeaves: enriched.length,
+      totalLeaves: sortedEnriched.length,
       approved,
       rejected,
       pending,
       approvedDays,
       students: uniqueStudents.size,
     },
-    records: enriched,
+    records: sortedEnriched,
     byClass: Array.from(byClassMap.values()).sort((a, b) => b.leaves - a.leaves),
     byLeaveType: Array.from(byLeaveTypeMap.values()).sort((a, b) => b.leaves - a.leaves),
   };
@@ -297,6 +301,7 @@ module.exports = {
 
       const headers = [
         "Student",
+        "Roll No",
         "Username",
         "Class",
         "Section",
@@ -314,6 +319,7 @@ module.exports = {
         lines.push(
           [
             r.studentName,
+            r.rollNo || "",
             r.username,
             r.className,
             r.section,

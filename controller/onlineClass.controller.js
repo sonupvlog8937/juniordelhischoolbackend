@@ -8,6 +8,7 @@ const Teacher = require("../model/role/teacher.model");
 const School = require("../model/role/school.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const ClassTeacher = require("../model/classTeacher.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set([
   "course",
@@ -344,7 +345,6 @@ module.exports = {
               class: d.classId,
             })
               .select("_id firstName lastName rollNumber section admissionNo photo")
-              .sort({ rollNumber: 1, firstName: 1 })
               .lean()
               .catch(() => [])
           : Promise.resolve([]),
@@ -498,7 +498,7 @@ module.exports = {
             broadcastStatus,
             isLocked,
           },
-          studentsAllowed,
+          studentsAllowed: sortByRollAsc(studentsAllowed),
           staffWithAccess,
           staffSummary: { attachedCount, schoolWideCount },
         },

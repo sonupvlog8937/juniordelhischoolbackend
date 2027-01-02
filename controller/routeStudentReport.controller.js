@@ -1,5 +1,6 @@
 const TransportResource = require("../model/transportResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const Student = require("../model/role/student.model");
 const School = require("../model/role/school.model");
 
@@ -86,7 +87,6 @@ const getRouteStudentReport = async (req, res) => {
       TransportResource.find({ school: schoolId, resource: "stoppage" }).lean(),
       StudentAdmission.find({ school: schoolId })
         .populate("class", "class_text")
-        .sort({ rollNumber: 1, firstName: 1 })
         .lean(),
       Student.find({ school: schoolId })
         .populate("student_class", "class_text")
@@ -205,7 +205,7 @@ const getRouteStudentReport = async (req, res) => {
 
     return res.json({
       success: true,
-      data: rows,
+      data: sortByRollAsc(rows),
       school: schoolDoc
         ? {
             school_name: schoolDoc.school_name || "",

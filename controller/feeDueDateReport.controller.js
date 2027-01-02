@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
 const FeeTerm = require("../model/studentFee/feeTerm.model");
@@ -172,9 +173,7 @@ module.exports = {
         entry.balance += Math.max(0, Number(fc.balance || 0));
       }
 
-      const allRows = Array.from(grouped.values()).sort(
-        (a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name)
-      );
+      const allRows = sortByRollAsc(Array.from(grouped.values()));
 
       const uniqueStudents = new Set(allRows.map((r) => r.studentId)).size;
       const pageNum = Math.max(1, parseInt(page, 10) || 1);

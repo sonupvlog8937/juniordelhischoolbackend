@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeRebateRule = require("../model/studentFee/feeRebateRule.model");
 
@@ -230,14 +231,14 @@ module.exports = {
         });
       }
 
-      allRows.sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
+      const sortedAllRows = sortByRollAsc(allRows);
 
       const pageNum = Math.max(1, parseInt(page, 10) || 1);
       const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 25));
-      const total = allRows.length;
+      const total = sortedAllRows.length;
       const totalPages = Math.max(1, Math.ceil(total / limitNum));
       const startIdx = (pageNum - 1) * limitNum;
-      const pagedRows = allRows.slice(startIdx, startIdx + limitNum);
+      const pagedRows = sortedAllRows.slice(startIdx, startIdx + limitNum);
 
       return res.json({
         success: true,

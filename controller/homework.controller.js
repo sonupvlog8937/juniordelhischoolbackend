@@ -10,6 +10,7 @@ const formidable = require("formidable");
 const fs = require("fs/promises");
 const path = require("path");
 const { uploadToCloudinary } = require("../utils/cloudinaryUpload");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const { canonicalRbacRoleName } = require("../utils/rbacRoleNames");
 const Student = require("../model/role/student.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
@@ -693,9 +694,9 @@ module.exports = {
       const submissions = await HomeworkSubmission.find({ homework: homeworkId })
         .populate("student", "name roll_number email")
         .populate("evaluated_by", "name")
-        .sort({ submitted_date: -1 });
+        .lean();
 
-      res.status(200).json({ success: true, data: submissions });
+      res.status(200).json({ success: true, data: sortByRollAsc(submissions) });
     } catch (error) {
       console.error("Error fetching submissions:", error);
       res.status(500).json({ success: false, message: "Error fetching submissions", error: error.message });

@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const School = require("../model/role/school.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const StudentFeeReceipt = require("../model/studentFee/studentFeeReceipt.model");
 const LegacyFeePayment = require("../model/feeCollections/feePayment.model");
 const HumanResource = require("../model/humanResource.model");
@@ -188,7 +189,7 @@ module.exports = {
       return res.json({
         success: true,
         data: {
-          records: rows,
+          records: sortByRollAsc(rows),
         },
       });
     } catch (error) {

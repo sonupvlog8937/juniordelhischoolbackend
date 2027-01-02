@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const Parent = require("../../model/role/parent.model");
 const Student = require("../../model/role/student.model");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 const jwtSecret = process.env.JWTSECRET;
 
@@ -89,18 +90,21 @@ module.exports = {
         { expiresIn: "30d" }
       );
 
+      const parentObj = parent.toObject();
+      parentObj.children = sortByRollAsc(parentObj.children || []);
+
       res.status(200).json({
         success: true,
         message: "Login successful",
         token,
         user: {
-          id: parent._id,
-          name: parent.name,
-          email: parent.email,
+          id: parentObj._id,
+          name: parentObj.name,
+          email: parentObj.email,
           role: "PARENT",
-          school_name: parent.school.school_name,
-          children: parent.children,
-          image_url: parent.parent_image,
+          school_name: parentObj.school.school_name,
+          children: parentObj.children,
+          image_url: parentObj.parent_image,
         },
       });
     } catch (error) {
@@ -113,8 +117,9 @@ module.exports = {
   getAllParents: async (req, res) => {
     try {
       const schoolId = req.user.schoolId;
-      const parents = await Parent.find({ school: schoolId }).populate("children", "name roll_number");
-      res.status(200).json({ success: true, data: parents });
+      const parents = await Parent.find({ school: schoolId }).populate("children", "name roll_number").lean();
+      const sortedParents = parents.map((p) => ({ ...p, children: sortByRollAsc(p.children || []) }));
+      res.status(200).json({ success: true, data: sortedParents });
     } catch (error) {
       console.error("Error fetching parents:", error);
       res.status(500).json({ success: false, message: "Error fetching parents", error: error.message });
@@ -136,7 +141,9 @@ module.exports = {
         return res.status(404).json({ success: false, message: "Parent not found" });
       }
 
-      res.status(200).json({ success: true, data: parent });
+      const parentObj = parent.toObject();
+      parentObj.children = sortByRollAsc(parentObj.children || []);
+      res.status(200).json({ success: true, data: parentObj });
     } catch (error) {
       console.error("Error fetching parent details:", error);
       res.status(500).json({ success: false, message: "Error fetching details", error: error.message });

@@ -15,6 +15,7 @@ const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const LegacyFeePayment = require("../model/feeCollections/feePayment.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const Student = require("../model/role/student.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const StudentInfoActivity = require("../model/studentInfoActivity.model");
 const School = require("../model/role/school.model");
 const ViceAdmin = require("../model/role/viceAdmin.model");
@@ -363,11 +364,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name student_image")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(hasValidClass ? { school, student_class: classId } : { school })
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -510,6 +509,8 @@ const studentFeePaymentController = {
       if (String(mode).toLowerCase() === "due_date") {
         filtered = filtered.filter((st) => (validCutoff ? st.dueByDateAmount > 0 : st.amountLeft > 0));
       }
+
+      filtered = sortByRollAsc(filtered);
 
       res.json({
         success: true,
@@ -2118,11 +2119,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(legacyQuery)
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -2333,7 +2332,7 @@ const studentFeePaymentController = {
         success: true,
         data: {
           session: cleanSession,
-          students: rows,
+          students: sortByRollAsc(rows),
           summary,
           meta: {
             feeTypes: dbFeeTypes.map((ft) => ({ value: ft.name, label: ft.name })),
@@ -2492,11 +2491,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(legacyQuery)
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -2775,7 +2772,7 @@ const studentFeePaymentController = {
           session: cleanSession,
           school: schoolDoc || { school_name: "School", address: "", email: "", phone: "", school_image: "" },
           feeTypeColumns,
-          students: rows,
+          students: sortByRollAsc(rows),
           summary,
         },
       });
@@ -2876,11 +2873,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(legacyQuery)
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -3164,7 +3159,7 @@ const studentFeePaymentController = {
           session: cleanSession,
           school: schoolDoc || { school_name: "School", address: "", email: "", phone: "", school_image: "" },
           termColumns,
-          students: rows,
+          students: sortByRollAsc(rows),
           summary,
         },
       });
@@ -3622,11 +3617,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(legacyQuery)
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -3786,7 +3779,7 @@ const studentFeePaymentController = {
         data: {
           fromSession: cleanFrom,
           toSession: cleanTo,
-          students: rows,
+          students: sortByRollAsc(rows),
           summary,
         },
       });
@@ -4038,11 +4031,9 @@ const studentFeePaymentController = {
         StudentAdmission.find(admQuery)
           .populate("class", "class_text class_num")
           .populate("studentUser", "email name student_image")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         Student.find(legacyQuery)
           .populate("student_class", "class_text class_num")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentInfoActivity.find({
           school,
@@ -4355,7 +4346,7 @@ const studentFeePaymentController = {
       });
 
       // Default sort: highest balance first so biggest dues stand out immediately
-      filteredRows.sort((a, b) => b.balance - a.balance || b.maxDaysOverdue - a.maxDaysOverdue);
+      filteredRows = sortByRollAsc(filteredRows);
 
       const summary = filteredRows.reduce(
         (acc, r) => {

@@ -2,6 +2,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const Attendance = require("../model/attendance.model");
 const {
   ExamTerm,
@@ -114,7 +115,6 @@ const getAttendanceWorkingDaysReport = async (req, res) => {
           section: { $in: sections },
         })
           .populate("class", "class_text")
-          .sort({ rollNumber: 1, firstName: 1 })
           .lean(),
         BulkAttendanceUpdate.find({
           school,
@@ -254,7 +254,7 @@ const getAttendanceWorkingDaysReport = async (req, res) => {
 
     return res.json({
       success: true,
-      data: rows,
+      data: sortByRollAsc(rows),
       selectedClassNames: classDocs.map((c) => c.class_text).join(", "),
       selectedSections: sections.join(", "),
       schoolInfo: schoolDoc || {},

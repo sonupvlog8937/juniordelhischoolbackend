@@ -8,6 +8,7 @@ const HumanResource = require("../model/humanResource.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const Teacher = require("../model/role/teacher.model");
 const genericController = require("./genericResource.controller");
+const { compareByRollAsc, sortByRollAsc } = require("../utils/studentRollSort");
 
 const getSchoolId = (req) => req.user?.schoolId || req.user?.school || null;
 
@@ -739,7 +740,7 @@ module.exports = {
         admissionNo = "",
         search = "",
         behaviourStatus = "",
-        sortBy = "name",
+        sortBy = "rollNumber",
         sortDir = "asc",
         page = "1",
         limit = "20",
@@ -802,6 +803,9 @@ module.exports = {
 
       const dir = sortDir === "desc" ? -1 : 1;
       rows.sort((a, b) => {
+        if (sortBy === "rollNumber" || sortBy === "rollNo") {
+          return compareByRollAsc(a, b, { dir });
+        }
         if (sortBy === "class") {
           return a.className.localeCompare(b.className) * dir;
         }
@@ -814,7 +818,10 @@ module.exports = {
         if (sortBy === "escalation") {
           return (a.escalationCount - b.escalationCount) * dir;
         }
-        return a.name.localeCompare(b.name) * dir;
+        if (sortBy === "name") {
+          return a.name.localeCompare(b.name) * dir;
+        }
+        return compareByRollAsc(a, b, { dir });
       });
 
       const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -873,8 +880,6 @@ module.exports = {
         StudentAdmission.find(studentFilter)
           .select("firstName lastName username photo class section rollNumber admissionNo fatherName")
           .populate("class", "class_text class_num")
-          .sort({ firstName: 1, lastName: 1 })
-          .limit(studentLimit)
           .lean(),
         StudentAdmission.countDocuments(studentFilter),
         BehaviourResource.find({ school, resource: "categories" }).sort({ createdAt: 1 }).lean(),
@@ -897,7 +902,7 @@ module.exports = {
             name: s.name,
           })),
           totalStudents,
-          students: students.map((s) => ({
+          students: sortByRollAsc(students).slice(0, studentLimit).map((s) => ({
             _id: s._id,
             name: `${s.firstName || ""} ${s.lastName || ""}`.trim(),
             firstName: s.firstName || "",
@@ -1094,7 +1099,7 @@ module.exports = {
               _id: s._id,
               name: s.name,
             })),
-            students: students.map((s) => ({
+            students: sortByRollAsc(students).map((s) => ({
               _id: s._id,
               name: `${s.firstName || ""} ${s.lastName || ""}`.trim(),
               classId: s.class?._id || s.class || null,
@@ -1364,6 +1369,8 @@ module.exports = {
         rows = rows.filter((r) => r.entries > 0);
       }
 
+      rows = sortByRollAsc(rows);
+
       return res.json({
         success: true,
         data: {
@@ -1509,6 +1516,8 @@ module.exports = {
       ]);
       const users = [...usersSet].sort((a, b) => a.localeCompare(b));
 
+      rows = sortByRollAsc(rows);
+
       return res.json({
         success: true,
         data: {
@@ -1587,17 +1596,10 @@ module.exports = {
         BehaviourResource.find(logFilter).lean(),
       ]);
 
-      // Sort numerically by rollNumber if available, otherwise by name
-      students.sort((a, b) => {
-        const ra = Number(a.rollNumber);
-        const rb = Number(b.rollNumber);
-        if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb;
-        return `${a.firstName || ""} ${a.lastName || ""}`.localeCompare(
-          `${b.firstName || ""} ${b.lastName || ""}`
-        );
-      });
+      // Sort numerically by rollNumber (missing roll numbers at bottom)
+      const sortedRosterStudents = sortByRollAsc(students);
 
-      const rows = aggregateStudentBehaviour(students, logs, []).map((s, idx) => ({
+      const rows = aggregateStudentBehaviour(sortedRosterStudents, logs, []).map((s, idx) => ({
         _id: s._id,
         serial: s.rollNumber && s.rollNumber !== "-" ? s.rollNumber : idx + 1,
         name: s.name,
@@ -2100,19 +2102,20 @@ module.exports = {
           { firstName: { $regex: q, $options: "i" } },
           { lastName: { $regex: q, $options: "i" } },
           { admissionNo: { $regex: q, $options: "i" } },
+          { rollNumber: { $regex: q, $options: "i" } },
         ],
       })
-        .select("firstName lastName admissionNo class section")
+        .select("firstName lastName admissionNo rollNumber class section")
         .populate("class", "class_text")
-        .limit(30)
         .lean();
 
       return res.json({
         success: true,
-        data: students.map((s) => ({
+        data: sortByRollAsc(students).slice(0, 30).map((s) => ({
           _id: s._id,
           name: `${s.firstName || ""} ${s.lastName || ""}`.trim(),
           admissionNo: s.admissionNo || "-",
+          rollNumber: s.rollNumber || "",
           className: s.class?.class_text || "-",
           section: s.section || "-",
         })),

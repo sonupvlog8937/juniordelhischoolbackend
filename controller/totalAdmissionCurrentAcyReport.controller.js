@@ -3,6 +3,7 @@ const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const SchoolSettings = require("../model/studentInformation/schoolSettings.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resolveSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
 
@@ -140,6 +141,7 @@ const getTotalAdmissionCurrentAcyReport = async (req, res) => {
         _id: String(st._id),
         studentId: String(st._id),
         username: uName || "-",
+        rollNo: stRoll || "-",
         className: st.class?.class_text || "-",
         section: st.section || "-",
         name: fullName || "-",
@@ -152,7 +154,7 @@ const getTotalAdmissionCurrentAcyReport = async (req, res) => {
 
     return res.json({
       success: true,
-      data: rows,
+      data: sortByRollAsc(rows),
       schoolInfo: schoolDoc || {},
     });
   } catch (error) {

@@ -8,6 +8,7 @@ const Librarian = require("../../model/role/librarian.model");
 const Receptionist = require("../../model/role/receptionist.model");
 const ViceAdmin = require("../../model/role/viceAdmin.model");
 const { toId, parsePagination, paginationMeta } = require("../../utils/schoolActivityHelpers");
+const { sortByRollAsc } = require("../../utils/studentRollSort");
 
 const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const endOfDay = (d) => { const x = new Date(d); x.setHours(23, 59, 59, 999); return x; };
@@ -110,7 +111,7 @@ module.exports = {
         addStaffOption(staff._id, staff.name || staff.email, staff.phone)
       );
       const staffList = [...staffById.values()].sort((a, b) => a.name.localeCompare(b.name));
-      const studentList = studentDocs.map((s) => ({
+      const studentList = sortByRollAsc(studentDocs.map((s) => ({
         _id: String(s._id),
         name: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(" ") || s.admissionNo || "Student",
         admissionNo: s.admissionNo || "",
@@ -118,7 +119,7 @@ module.exports = {
         className: s.class?.class_text || "",
         section: s.section || "",
         phone: s.mobileNumber || s.mobile || "",
-      }));
+      })));
 
       return res.json({
         success: true,

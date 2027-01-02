@@ -8,6 +8,7 @@ const Section = require("../model/section.model");
 const School = require("../model/role/school.model");
 const Attendance = require("../model/attendance.model");
 const { ExamMarks } = require("../model/exam/exam.models");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set(["pillar", "event-type", "event-master", "entry", "verification", "sports-profile", "sports-setup"]);
 const schoolId = (req) => req.user?.schoolId || req.user?.school;
@@ -201,19 +202,20 @@ module.exports = {
       if (req.query.section) filter.section = req.query.section;
       if (rx) filter.$or = [{ firstName: rx }, { lastName: rx }, { admissionNo: rx }, { rollNumber: rx }];
 
-      const [total, students, classDocs, sectionDocs] = await Promise.all([
-        StudentAdmission.countDocuments(filter),
+      const [allStudents, classDocs, sectionDocs] = await Promise.all([
         StudentAdmission.find(filter)
           .populate("class", "class_text class_num")
           .populate("studentUser", "username email")
           .select("admissionNo rollNumber firstName lastName photo studentPhoto class section gender dateOfBirth status studentUser")
-          .sort({ firstName: 1, lastName: 1 })
-          .skip(hasPagination ? (pageNum - 1) * limitNum : 0)
-          .limit(hasPagination ? limitNum : 1000)
           .lean(),
         Class.find({ school: sid }).sort({ class_num: 1, class_text: 1 }).select("class_text").lean(),
         Section.find({ school: sid, active: { $ne: false } }).sort({ name: 1 }).select("name").lean(),
       ]);
+      const sortedStudents = sortByRollAsc(allStudents);
+      const total = sortedStudents.length;
+      const students = hasPagination
+        ? sortedStudents.slice((pageNum - 1) * limitNum, (pageNum - 1) * limitNum + limitNum)
+        : sortedStudents.slice(0, 1000);
 
       const data = students.map((student) => ({
         id: student._id,
@@ -1127,7 +1129,7 @@ module.exports = {
       const [students, pillars, entries, tcsCount] = await Promise.all([
         StudentAdmission.find({ school: sid, status: { $ne: "Inactive" } })
           .populate("class", "class_text class_num")
-          .select("firstName middleName lastName admissionNo class section createdAt previousSchool")
+          .select("firstName middleName lastName admissionNo rollNumber class section createdAt previousSchool")
           .lean(),
         StudentProfile.find({ school: sid, resource: "pillar", status: { $ne: "Inactive" } }).lean(),
         StudentProfile.find({ school: sid, resource: { $in: ["entry", "verification"] } }).lean(),
@@ -1236,8 +1238,9 @@ module.exports = {
       });
 
       // Not updated this window
-      const notUpdatedList = gradeStudents
-        .filter((s) => !updatedSet.has(String(s._id)))
+      const notUpdatedList = sortByRollAsc(
+        gradeStudents.filter((s) => !updatedSet.has(String(s._id)))
+      )
         .slice(0, 50)
         .map((s) => {
           const stuEntries = entriesByStudent[String(s._id)] || [];
@@ -1245,6 +1248,7 @@ module.exports = {
           return {
             id: String(s._id),
             name: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(" ") || s.admissionNo || "Student",
+            rollNumber: s.rollNumber || "",
             className: `${s.class?.class_text || "-"}${s.section ? ` - ${s.section}` : ""}`,
             lastUpdate: latest ? latest.createdAt : null,
           };

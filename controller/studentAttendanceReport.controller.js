@@ -2,6 +2,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const Attendance = require("../model/attendance.model");
 
 const resolveSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
@@ -112,7 +113,6 @@ const getStudentAttendanceReport = async (req, res) => {
       School.findById(school).select("school_name address phone email school_image").lean(),
       ClassModel.findOne({ _id: classId, school }).select("class_text").lean(),
       StudentAdmission.find({ school, class: classId, section })
-        .sort({ rollNumber: 1, firstName: 1 })
         .lean(),
       Attendance.find({
         school,
@@ -191,7 +191,7 @@ const getStudentAttendanceReport = async (req, res) => {
 
     return res.json({
       success: true,
-      data: rows,
+      data: sortByRollAsc(rows),
       days,
       month,
       monthName,

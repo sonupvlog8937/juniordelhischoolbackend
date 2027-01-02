@@ -5,6 +5,7 @@ const Section = require("../model/section.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const InventoryResource = require("../model/inventoryResource.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const HumanResource = require("../model/humanResource.model");
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
@@ -221,7 +222,7 @@ module.exports = {
             paymentReceived,
             totalBalance,
           },
-          records: rows,
+          records: sortByRollAsc(rows),
         },
       });
     } catch (error) {

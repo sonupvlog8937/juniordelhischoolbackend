@@ -4,6 +4,7 @@ const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const Leave = require("../model/leave.model");
 const StudentInfoActivity = require("../model/studentInfoActivity.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const schoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
 
@@ -116,11 +117,7 @@ async function computeConsumptionData(school, filters = {}) {
     const mult = sortDir === "desc" ? -1 : 1;
     rows.sort((a, b) => (a[sortBy] - b[sortBy]) * mult);
   } else {
-    rows.sort((a, b) => {
-      const clsCmp = a.className.localeCompare(b.className);
-      if (clsCmp !== 0) return clsCmp;
-      return a.name.localeCompare(b.name);
-    });
+    rows = sortByRollAsc(rows);
   }
 
   let totalConsumed = 0;

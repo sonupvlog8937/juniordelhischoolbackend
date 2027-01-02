@@ -11,6 +11,7 @@ const LeavingCertificate = require("../model/leavingCertificate.model");
 const Section = require("../model/section.model");
 const LeaveResource = require("../model/leaveResource.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const buildSchoolShortCode = (school) => {
   const cleanShort = String(school?.shortName || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -76,12 +77,11 @@ module.exports = {
           { rollNumber: rx }, { fatherName: rx }, { mobileNumber: rx },
         ];
       }
-      const students = await StudentAdmission.find(filter)
+      const allStudents = await StudentAdmission.find(filter)
         .populate("class", "class_text")
         .select("admissionNo rollNumber firstName lastName class section fatherName mobileNumber status photo")
-        .sort({ firstName: 1 })
-        .limit(Math.min(Number(limit) || 50, 200))
         .lean();
+      const students = sortByRollAsc(allStudents).slice(0, Math.min(Number(limit) || 50, 200));
       res.json({ success: true, data: students });
     } catch (e) {
       res.status(500).json({ success: false, message: "Unable to load students" });
@@ -289,6 +289,7 @@ module.exports = {
       if (targetStatus) {
         students = students.filter((s) => s.status === targetStatus);
       }
+      students = sortByRollAsc(students);
 
       const lines = students.map((s) => `${s.name}(${s.statusCode})`);
       const className = admissions[0]?.class?.class_text || "";
@@ -546,12 +547,15 @@ module.exports = {
         const stu = stuById[key];
         const studentName = adm ? fullName(adm) : stu?.name || "Student";
         const username = adm?.studentUser?.username || adm?.admissionNo || stu?.username || stu?.roll_number || "";
+        const rollNo = adm?.rollNumber || stu?.roll_number || "";
         const stuClassId = String(adm?.class?._id || stu?.student_class?._id || "");
         const className = adm?.class?.class_text || stu?.student_class?.class_text || "-";
         return {
           _id: l._id,
           studentName,
           username,
+          rollNo,
+          rollNumber: rollNo,
           classId: stuClassId,
           className,
           from_date: l.from_date,
@@ -578,6 +582,7 @@ module.exports = {
         );
       }
 
+      enriched = sortByRollAsc(enriched);
       const total = enriched.length;
       const totalPages = Math.max(1, Math.ceil(total / limitNum));
       const safePage = Math.min(pageNum, totalPages);
@@ -759,6 +764,7 @@ module.exports = {
           _id: d._id,
           studentId: String(stu._id || d.student || ""),
           studentName: admNo ? `${stuName} (${admNo})` : stuName,
+          rollNumber: stu.rollNumber || "",
           classId: stuClassId,
           className: stu.class?.class_text || "",
           section: stuSection,
@@ -771,6 +777,7 @@ module.exports = {
       if (classId) records = records.filter((r) => r.classId === String(classId));
       if (section) records = records.filter((r) => r.section === String(section));
       if (studentId) records = records.filter((r) => r.studentId === String(studentId));
+      records = sortByRollAsc(records);
 
       res.json({ success: true, data: { records, sections } });
     } catch (e) {
@@ -1231,12 +1238,7 @@ module.exports = {
       });
 
       // Sort students naturally by numeric Roll No, then Admission No, then Name
-      const sortedStudents = [...students].sort((a, b) => {
-        const ra = parseInt(String(a.rollNumber || "").replace(/\D/g, ""), 10);
-        const rb = parseInt(String(b.rollNumber || "").replace(/\D/g, ""), 10);
-        if (!Number.isNaN(ra) && !Number.isNaN(rb) && ra !== rb) return ra - rb;
-        return String(a.admissionNo || "").localeCompare(String(b.admissionNo || ""), undefined, { numeric: true });
-      });
+      const sortedStudents = sortByRollAsc(students);
 
       const formattedStudents = sortedStudents.map((s) => ({
         _id: s._id,

@@ -9,6 +9,7 @@ const Class = require("../model/class.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const Student = require("../model/role/student.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const School = require("../model/role/school.model");
 const FeeGroupAssignment = require("../model/studentFee/feeGroupAssignment.model");
 const { FeeBackDue } = require("../model/studentFee/feeBackDue.model");
@@ -1023,7 +1024,6 @@ module.exports = {
           .lean(),
         Student.find({ school, student_class: classObjId })
           .select("_id name email roll_number gender student_class")
-          .sort({ roll_number: 1, name: 1 })
           .lean(),
         StudentFeeGroup.find(groupFilter).sort({ termOrder: 1, name: 1, createdAt: 1 }).lean(),
         buildSchoolTransportHostelLookup(school),
@@ -1137,7 +1137,7 @@ module.exports = {
           className: classLabel,
           classTotalStudents,
           availableSections,
-          students: studentRows,
+          students: sortByRollAsc(studentRows),
           groups: groupOptions,
           summary: {
             totalStudents: studentRows.length,
@@ -1441,7 +1441,6 @@ module.exports = {
           .select(
             "_id username firstName lastName admissionNo rollNumber class section fatherName guardianName mobileNumber alternateMobileNumber status isDisabled studentUser"
           )
-          .sort({ rollNumber: 1, admissionNo: 1, firstName: 1 })
           .limit(2000)
           .lean(),
         studyStatus === "CURRENTLY STUDYING" || studyStatus === "ALL" || !studyStatus
@@ -1569,7 +1568,7 @@ module.exports = {
         success: true,
         data: {
           session,
-          students: rows,
+          students: sortByRollAsc(rows),
           summary: {
             totalStudents: rows.length,
             studentsWithBackDues,

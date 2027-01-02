@@ -4,6 +4,7 @@ const StudentAdmission = require("../model/studentInformation/studentAdmission.m
 const Student = require("../model/role/student.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const { getAcademicSession } = require("../utils/academicSession");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resources = new Set(["wallets", "transactions"]);
 const ALLOWED_PURPOSES = new Set(["Top-up", "Refund", "Adjustment"]);
@@ -32,6 +33,7 @@ const normalizeWalletRecord = (record) => {
     studentId: populated?._id || record.student || null,
     username,
     name: studentName,
+    rollNumber: populated?.rollNumber || record.data?.rollNumber || "",
     className,
     section: populated?.section || record.data?.section || "",
     admissionNo: populated?.admissionNo || record.data?.admissionNo || "",
@@ -205,6 +207,7 @@ module.exports = {
           { firstName: regex },
           { lastName: regex },
           { admissionNo: regex },
+          { rollNumber: regex },
           {
             $expr: {
               $regexMatch: {
@@ -216,12 +219,11 @@ module.exports = {
           },
         ];
 
-      const students = await StudentAdmission.find(filter)
+      const allStudents = await StudentAdmission.find(filter)
         .select("username firstName lastName admissionNo rollNumber section class")
         .populate("class", "className class_text name")
-        .sort({ firstName: 1, lastName: 1 })
-        .limit(30)
         .lean();
+      const students = sortByRollAsc(allStudents).slice(0, 30);
 
       const studentIds = students.map((s) => s._id);
       const wallets = studentIds.length
@@ -272,7 +274,7 @@ module.exports = {
           .sort({ updatedAt: -1 })
           .lean();
 
-        let records = rawRecords.map(normalizeWalletRecord);
+        let records = sortByRollAsc(rawRecords.map(normalizeWalletRecord));
         if (search) {
           records = records.filter(
             (r) =>

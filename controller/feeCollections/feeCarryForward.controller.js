@@ -1,5 +1,6 @@
 const FeeCarryForward = require('../../model/feeCollections/feeCarryForward.model');
 const StudentAdmission = require('../../model/studentInformation/studentAdmission.model');
+const { sortByRollAsc } = require('../../utils/studentRollSort');
 
 // @desc    Get students with pending balance for carry forward
 // @route   GET /api/fee-carry-forward/pending-students
@@ -28,6 +29,7 @@ exports.getPendingStudents = async (req, res) => {
         { firstName: { $regex: search, $options: 'i' } },
         { lastName: { $regex: search, $options: 'i' } },
         { admissionNo: { $regex: search, $options: 'i' } },
+        { rollNumber: { $regex: search, $options: 'i' } },
         { fatherName: { $regex: search, $options: 'i' } }
       ];
     }
@@ -35,16 +37,14 @@ exports.getPendingStudents = async (req, res) => {
     if (classId) query.class = classId;
     if (section) query.section = section;
 
-    // Get students
-    const students = await StudentAdmission.find(query)
+    // Get all matched students and sort numerically by roll number before paginating
+    const allStudents = await StudentAdmission.find(query)
       .populate('class', 'class_text')
       .select('firstName lastName admissionNo rollNumber fatherName class section')
-      .sort('firstName')
-      .skip(skip)
-      .limit(limitNum)
       .lean();
-
-    const total = await StudentAdmission.countDocuments(query);
+    const sortedStudents = sortByRollAsc(allStudents);
+    const total = sortedStudents.length;
+    const students = sortedStudents.slice(skip, skip + limitNum);
 
     // For each student, calculate pending balance from fee collections
     const { StudentFeeAssignment } = require('../../model/feeCollections/feeMaster.model');
@@ -228,8 +228,8 @@ exports.getCarryForwardRecords = async (req, res) => {
       toSession = '',
       classId = '',
       section = '',
-      sortBy = 'createdAt',
-      sortOrder = 'desc'
+      sortBy = 'rollNumber',
+      sortOrder = 'asc'
     } = req.query;
 
     const pageNum = Math.max(parseInt(page, 10), 1);
@@ -248,25 +248,39 @@ exports.getCarryForwardRecords = async (req, res) => {
       query.$or = [
         { studentName: { $regex: search, $options: 'i' } },
         { admissionNo: { $regex: search, $options: 'i' } },
+        { rollNumber: { $regex: search, $options: 'i' } },
         { fatherName: { $regex: search, $options: 'i' } }
       ];
     }
 
-    // Build sort object
-    const sort = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
-
-    const [records, total] = await Promise.all([
-      FeeCarryForward.find(query)
+    let records;
+    let total;
+    if (sortBy === 'rollNumber') {
+      const dir = sortOrder === 'desc' ? -1 : 1;
+      const allRecords = await FeeCarryForward.find(query)
         .populate('student', 'firstName lastName admissionNo rollNumber fatherName')
         .populate('createdBy', 'name email')
         .populate('processedBy', 'name email')
-        .sort(sort)
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      FeeCarryForward.countDocuments(query)
-    ]);
+        .lean();
+      const sorted = sortByRollAsc(allRecords, { dir });
+      total = sorted.length;
+      records = sorted.slice(skip, skip + limitNum);
+    } else {
+      const sort = {};
+      sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+
+      [records, total] = await Promise.all([
+        FeeCarryForward.find(query)
+          .populate('student', 'firstName lastName admissionNo rollNumber fatherName')
+          .populate('createdBy', 'name email')
+          .populate('processedBy', 'name email')
+          .sort(sort)
+          .skip(skip)
+          .limit(limitNum)
+          .lean(),
+        FeeCarryForward.countDocuments(query)
+      ]);
+    }
 
     res.status(200).json({
       success: true,

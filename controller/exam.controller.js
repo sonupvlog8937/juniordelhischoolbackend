@@ -22,6 +22,7 @@ const fs = require("fs");
 const formidable = require("formidable");
 const { uploadToCloudinary } = require("../utils/cloudinaryUpload");
 const { getAcademicSession } = require("../utils/academicSession");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const MODELS = {
   terms: ExamTerm,
@@ -210,7 +211,7 @@ const exportedFunctions = {
             subjectIds: (c.asignSubTeach || []).map((assignment) => assignment.subject?._id).filter(Boolean).map(String),
           })),
           sections: sections.map((s) => ({ value: s.name, label: s.name, id: String(s._id) })),
-          students: students.map((s) => ({
+          students: sortByRollAsc(students).map((s) => ({
             value: String(s._id),
             label: `${s.firstName} ${s.lastName || ""}`.trim(),
             admissionNo: s.admissionNo,
@@ -440,7 +441,6 @@ const exportedFunctions = {
       const students = await StudentAdmission.find(filter)
         .populate("class", "class_text class_num")
         .populate("studentUser", "email username")
-        .sort({ rollNumber: 1, admissionNo: 1 })
         .limit(2000)
         .lean();
       let list = students;
@@ -448,6 +448,7 @@ const exportedFunctions = {
         const cls = await Class.findOne({ school, class_text: className }).select("_id").lean();
         if (cls) list = students.filter((s) => String(s.class?._id || s.class) === String(cls._id));
       }
+      list = sortByRollAsc(list);
       res.json({
         success: true,
         data: list.map((s) => ({
@@ -561,7 +562,7 @@ const exportedFunctions = {
       const filter = { school };
       if (cls) filter.class = cls._id;
       if (section) filter.section = section;
-      const students = await StudentAdmission.find(filter).sort({ rollNumber: 1, admissionNo: 1 }).limit(2000).lean();
+      const students = sortByRollAsc(await StudentAdmission.find(filter).limit(2000).lean());
 
       let subjectCols = [];
       if (kind === "marks") {
@@ -995,8 +996,9 @@ const exportedFunctions = {
         const s = byAdm[r.admissionNo];
         if (s) { r.fatherName = s.fatherName || ""; r.motherName = s.motherName || ""; r.mobile = s.mobile || s.phone || ""; r.dateOfBirth = s.dateOfBirth || ""; r.gender = s.gender || ""; r.photo = s.photo || s.image || ""; r.rollNumber = r.rollNumber || s.rollNumber || ""; }
       });
+      const sortedRows = sortByRollAsc(rows);
 
-      res.json({ success: true, data: { subjects: [...subjectSet], rows, summary: { students: rows.length, pass: rows.filter((r) => r.result === "Pass").length, fail: rows.filter((r) => r.result === "Fail").length } } });
+      res.json({ success: true, data: { subjects: [...subjectSet], rows: sortedRows, summary: { students: sortedRows.length, pass: sortedRows.filter((r) => r.result === "Pass").length, fail: sortedRows.filter((r) => r.result === "Fail").length } } });
     } catch (error) { handleError(res, error, "Unable to load register data"); }
   },
 
@@ -1042,17 +1044,13 @@ const exportedFunctions = {
         studentFilter._id = { $in: matchingStudentIds };
       }
 
-      const [total, students] = await Promise.all([
-        StudentAdmission.countDocuments(studentFilter),
-        StudentAdmission.find(studentFilter)
+      const students = sortByRollAsc(
+        await StudentAdmission.find(studentFilter)
           .select("firstName lastName admissionNo rollNumber class section fatherName motherName mobileNumber photo email")
           .populate("class", "class_text class_num")
           .populate("studentUser", "email username")
-          .sort({ rollNumber: 1, admissionNo: 1, firstName: 1 })
-          .skip((page - 1) * limit)
-          .limit(limit)
-          .lean(),
-      ]);
+          .lean()
+      );
       const studentIds = students.map((student) => student._id);
       const feeAssignments = studentIds.length
         ? await FeeAssignment.find({ school, student: { $in: studentIds }, session: getAcademicSession(), isActive: true })
@@ -1110,7 +1108,10 @@ const exportedFunctions = {
         const maxVal = Number(balanceMax);
         if (!Number.isNaN(maxVal)) records = records.filter((r) => Number(r.balance || 0) <= maxVal);
       }
-      res.json({ success: true, data: { records, total: records.length, page, limit } });
+      records = sortByRollAsc(records);
+      const total = records.length;
+      const paginatedRecords = records.slice((page - 1) * limit, page * limit);
+      res.json({ success: true, data: { records: paginatedRecords, total, page, limit } });
     } catch (error) { handleError(res, error, "Unable to load hall ticket students"); }
   },
 
@@ -1144,11 +1145,12 @@ const exportedFunctions = {
       let className = requestedClassName || "";
       let students;
       if (selectedStudentIds.length) {
-        students = await StudentAdmission.find({ school, _id: { $in: selectedStudentIds } })
-          .populate("class", "class_text")
-          .populate("studentUser", "email")
-          .sort({ rollNumber: 1, admissionNo: 1 })
-          .lean();
+        students = sortByRollAsc(
+          await StudentAdmission.find({ school, _id: { $in: selectedStudentIds } })
+            .populate("class", "class_text")
+            .populate("studentUser", "email")
+            .lean()
+        );
       } else {
         const cls = classIdentifier
           ? await Class.findOne({ school, _id: classIdentifier }).select("_id class_text").lean()
@@ -1157,7 +1159,7 @@ const exportedFunctions = {
         className = cls.class_text || requestedClassName;
         const filter = { school, class: cls._id };
         if (section) filter.section = section;
-        students = await StudentAdmission.find(filter).populate("class", "class_text").populate("studentUser", "email").sort({ rollNumber: 1, admissionNo: 1 }).limit(2000).lean();
+        students = sortByRollAsc(await StudentAdmission.find(filter).populate("class", "class_text").populate("studentUser", "email").limit(2000).lean());
       }
       if (!students.length) return res.status(404).json({ success: false, message: "No students found for this class/section" });
 

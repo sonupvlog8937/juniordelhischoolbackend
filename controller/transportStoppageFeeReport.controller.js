@@ -2,6 +2,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeTerm = require("../model/studentFee/feeTerm.model");
 const FeeCollection = require("../model/feeCollections/feeCollection.model");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
@@ -144,7 +145,6 @@ const getTransportStoppageFeeReport = async (req, res) => {
       School.findById(school).select("school_name address phone email school_image").lean(),
       StudentAdmission.find(studentQuery)
         .populate("class", "class_text")
-        .sort({ rollNumber: 1, firstName: 1 })
         .lean(),
       TransportResource.find({ school, resource: "assign-student" }).lean(),
       TransportResource.find({ school, resource: "routes" }).lean(),
@@ -308,7 +308,7 @@ const getTransportStoppageFeeReport = async (req, res) => {
 
     return res.json({
       success: true,
-      data: rows,
+      data: sortByRollAsc(rows),
       termLabel: term || allTermNames.join(", "),
       schoolInfo: schoolDoc || {},
     });

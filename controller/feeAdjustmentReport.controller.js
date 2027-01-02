@@ -3,6 +3,7 @@ const School = require("../model/role/school.model");
 const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 const FeeAdjustment = require("../model/studentFee/feeAdjustment.model");
 const FeeType = require("../model/feeCollections/feeType.model");
 const FeeGroup = require("../model/feeCollections/feeGroup.model");
@@ -225,7 +226,7 @@ module.exports = {
       return res.json({
         success: true,
         data: {
-          records: rows,
+          records: sortByRollAsc(rows),
         },
       });
     } catch (error) {

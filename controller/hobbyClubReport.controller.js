@@ -2,6 +2,7 @@ const School = require("../model/role/school.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const MasterConfiguration = require("../model/masterConfiguration.model");
 const StudentActivity = require("../model/studentActivity.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resolveSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
 
@@ -72,7 +73,6 @@ const getHobbyClubReport = async (req, res) => {
       School.findById(school).select("school_name address phone email school_image").lean(),
       StudentAdmission.find({ school })
         .populate("class", "class_text")
-        .sort({ rollNumber: 1, firstName: 1 })
         .lean(),
       StudentActivity.find({
         school,
@@ -122,7 +122,7 @@ const getHobbyClubReport = async (req, res) => {
       ? studentsWithAnyHobby
       : [];
 
-    const mappedRows = sourceList.map((st) => ({
+    const mappedRows = sortByRollAsc(sourceList.map((st) => ({
       _id: String(st._id),
       studentId: String(st._id),
       admissionNo: st.admissionNo || "-",
@@ -133,7 +133,7 @@ const getHobbyClubReport = async (req, res) => {
       rollNo: st.rollNumber || "-",
       contactNo: st.mobileNumber || st.smsNumber || st.whatsappNumber || "-",
       hobbies: getStudentHobbies(st),
-    }));
+    })));
 
     const limit = Math.max(1, Number(req.query?.limit) || 10);
     const totalCount = mappedRows.length;

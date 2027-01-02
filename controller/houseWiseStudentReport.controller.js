@@ -2,6 +2,7 @@ const ClassModel = require("../model/class.model");
 const Section = require("../model/section.model");
 const StudentAdmission = require("../model/studentInformation/studentAdmission.model");
 const StudentHouse = require("../model/studentInformation/studentHouse.model");
+const { sortByRollAsc } = require("../utils/studentRollSort");
 
 const resolveSchoolId = (req) => req.user?.schoolId || req.user?.school || req.user?.id;
 
@@ -131,7 +132,6 @@ const getHouseWiseStudentReport = async (req, res) => {
 
     const students = await StudentAdmission.find(query)
       .populate("class", "class_text class_num")
-      .sort({ "class.class_num": 1, rollNumber: 1, firstName: 1 })
       .lean();
 
     const houseLowerSet = new Set(selectedHouses.map((h) => h.toLowerCase()));
@@ -181,7 +181,7 @@ const getHouseWiseStudentReport = async (req, res) => {
       return a.label.localeCompare(b.label);
     });
 
-    const mappedRows = filtered.map((st) => ({
+    const mappedRows = sortByRollAsc(filtered.map((st) => ({
       _id: String(st._id),
       studentId: String(st._id),
       name: [st.firstName, st.lastName].filter(Boolean).join(" ").trim() || "-",
@@ -195,7 +195,7 @@ const getHouseWiseStudentReport = async (req, res) => {
       house: String(st.house || "").trim() || "None",
       fatherName: st.fatherName || st.guardianName || "-",
       phone: st.mobileNumber || st.smsNumber || st.whatsappNumber || "-",
-    }));
+    })));
 
     const isAll = String(req.query?.limit || "").toLowerCase() === "all";
     const totalCount = mappedRows.length;
